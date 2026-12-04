@@ -113,7 +113,7 @@ async def _run(args: argparse.Namespace) -> None:
     if args.build_graphs:
         # start() built them on the way past; nothing else here is wanted.
         await verifier.stop()
-        if not verifier.wake_words:
+        if not words:
             raise SystemExit("No wake words were built")
         return
 

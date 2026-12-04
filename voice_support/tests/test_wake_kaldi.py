@@ -473,3 +473,53 @@ async def test_parakeet_work_the_verdict_does_not_need_is_dropped():
     assert [stage for stage, _ in ctc.encoded] == [OPINION, PLACEMENT]
     assert all(task.cancelled() for task in verifier._encodings.values())
 
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("subprocess_available", [False, True])
+async def test_advertises_only_wake_words_with_a_usable_decoder(
+    monkeypatch, tmp_path, subprocess_available
+):
+    from voice import wake_kaldi
+
+    model = SimpleNamespace(directory=tmp_path)
+    good = SimpleNamespace(id="good", phrase_text="good", model="en")
+    bad = SimpleNamespace(id="bad", phrase_text="bad", model="en")
+    config = SimpleNamespace(
+        models={"en": model},
+        wake_words={"good": good, "bad": bad},
+        tools_dir=tmp_path,
+        train_dir=tmp_path,
+        resident_decoders=True,
+        decoder=None,
+        resolve=lambda phrase: bad,
+    )
+    monkeypatch.setattr(wake_kaldi, "load_config", lambda _path: config)
+    monkeypatch.setattr(wake_kaldi, "prepare_model", lambda *_args: model)
+    monkeypatch.setattr(
+        wake_kaldi.shutil,
+        "which",
+        lambda program, **kwargs: program if subprocess_available else None,
+    )
+
+    async def train(wake_word, *_args):
+        return tmp_path / wake_word.id
+
+    async def shared_decoder(*_args):
+        return None
+
+    async def resident_decoder(_name, _model, graph_dir, *_args):
+        return object() if graph_dir.name == "good" else None
+
+    monkeypatch.setattr(wake_kaldi, "train_wake_word", train)
+    monkeypatch.setattr(wake_kaldi, "maybe_start_shared_decoder", shared_decoder)
+    monkeypatch.setattr(wake_kaldi, "maybe_start_decoder", resident_decoder)
+
+    verifier = KaldiVerifier(tmp_path / "wake.yaml")
+    await verifier.start()
+    expected = ["good", "bad"] if subprocess_available else ["good"]
+    assert [word.id for word in verifier.wake_words] == expected
+    if not subprocess_available:
+        verdict = await verify(verifier, PREROLL_MS)
+        assert verdict.accepted
+        assert verdict.reason == "unknown_wake_word"

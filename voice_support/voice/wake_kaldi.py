@@ -44,6 +44,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import logging
+import shutil
 import tempfile
 import wave
 from dataclasses import replace
@@ -150,6 +151,7 @@ class KaldiVerifier(Verifier):
         return [
             WakeWordInfo(id=wake_id, phrase=wake.phrase_text)
             for wake_id, wake in self.config.wake_words.items()
+            if wake_id in self._decodes
         ]
 
     async def start(self) -> None:
@@ -187,6 +189,18 @@ class KaldiVerifier(Verifier):
                     self._shared.append(pool)
                     shared.update(dict.fromkeys(dirs, pool))
 
+        # Released images can omit the command-line decoder tools. In that
+        # case a phrase whose resident decoder failed cannot be verified.
+        subprocess_available = all(
+            shutil.which(program, path=tools.extended_env["PATH"]) is not None
+            for program in (
+                "online2-wav-nnet3-latgen-faster",
+                "lattice-1best",
+                "lattice-align-words",
+                "lattice-best-path",
+                "nbest-to-ctm",
+            )
+        )
         for wake_id, wake_word in self.config.wake_words.items():
             model = models[wake_word.model]
             graph_dir = graph_dirs[wake_id]
@@ -202,6 +216,9 @@ class KaldiVerifier(Verifier):
                 )
                 if pool is not None:
                     self._pools.append(pool)
+            if pool is None and not subprocess_available:
+                _LOGGER.warning("No available Kaldi decoder for %s", wake_id)
+                continue
             self._decodes[wake_id] = KaldiDecode(
                 wake_word, model, graph_dir, tools, pool, self.config.decoder
             )
@@ -218,9 +235,8 @@ class KaldiVerifier(Verifier):
     async def verify(
         self, request: VerifyRequest, pcm: bytes, final: bool
     ) -> Verdict | MoreAudio:
-        assert self._decodes, "start() first"
         wake = self.config.resolve(request.wake_word_phrase)
-        if wake is None:
+        if wake is None or wake.id not in self._decodes:
             # Home Assistant asked about a wake word /info never offered.
             return Verdict(accepted=True, reason="unknown_wake_word")
 
