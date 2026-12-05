@@ -42,10 +42,12 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import secrets
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from enum import Enum
+from typing import Any
 
 import numpy as np
 
@@ -139,6 +141,9 @@ class Utterance:
 
     wake_word: str
     started: float
+    id: str = field(default_factory=lambda: secrets.token_hex(6))
+    """Names it to whatever reports on it: debug recordings of the runs that
+    heard it share it (``wake_debug.py``)."""
     heard: dict[str, Heard] = field(default_factory=dict)
     winner: str | None = None
     refused_by: str | None = None
@@ -165,6 +170,23 @@ class Utterance:
             f"{len(heard)} satellites within {round((last - first) * 1000)} ms: "
             + ", ".join(h.describe(first) for h in heard)
         )
+
+    def summary(self) -> list[dict[str, Any]]:
+        """Every run that heard it, as a debug recording keeps it
+        (``wake_debug.py``): how clearly, how long after the first, and what
+        became of it."""
+        heard = sorted(self.heard.values(), key=lambda h: h.arrived)
+        first = heard[0].arrived if heard else 0.0
+        return [
+            {
+                "satellite": h.key,
+                "clarity_db": None if h.clarity is None else round(h.clarity, 1),
+                "after_ms": round((h.arrived - first) * 1000),
+                "state": h.state.value,
+                "answered": h.key == self.winner,
+            }
+            for h in heard
+        ]
 
 
 class Arbiter:

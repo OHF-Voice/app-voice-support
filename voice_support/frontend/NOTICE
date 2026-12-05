@@ -1,0 +1,8 @@
+Voice Support: the app's page
+
+Much of this page's plumbing -- its build, theme, dialogs, toasts, icons and
+websocket client -- is copied or adapted from the ESPHome Device Builder
+frontend (https://github.com/esphome/device-builder-frontend), Copyright the
+ESPHome Authors, licensed under the Apache License, Version 2.0. Each file
+taken from it says so in its first line; those adapted were changed to drop
+what this page does not use and to rename "esphome" to "voice".

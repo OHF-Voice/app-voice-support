@@ -1,0 +1,8 @@
+---
+extends: default
+
+# pnpm writes its lockfile as it likes: integrity hashes run past any
+# line length.
+ignore: |
+  voice_support/frontend/pnpm-lock.yaml
+  voice_support/frontend/node_modules/

@@ -110,6 +110,11 @@ class Verifier(ABC):
         second opinion and a better boundary, for a verifier that uses
         them."""
 
+    def describe(self) -> dict[str, Any]:
+        """What this verifier is and how it is set up right now, kept with
+        each recording in debug mode (``wake_debug.py``)."""
+        return {"name": type(self).__name__}
+
 
 class NoVerifier(Verifier):
     """The app with nothing installed to verify with.

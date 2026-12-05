@@ -8,3 +8,7 @@ voice/kaldi/decoderd/verify_decoderd
 voice/kaldi/decoderd/.fst_shadow_include/
 # Fetched by the builder now, not carried in the context.
 local/
+# The page is built in its own stage, from its sources.
+frontend/node_modules/
+frontend/dist/
+frontend/.cache/

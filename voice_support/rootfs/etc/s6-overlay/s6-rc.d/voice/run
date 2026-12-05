@@ -1,12 +1,16 @@
 #!/command/with-contenv bashio
 # shellcheck shell=bash
 # ==============================================================================
-# Start the Voice Support app: wake word verification over HTTP/websocket on :10900.
+# Start the Voice Support app: wake word verification over HTTP/websocket on
+# :10900, and its page on the ingress port, :8099.
 # ==============================================================================
 cd /usr/src/voice || exit 1
 
 # Everything else is already right: wake.yaml sits beside the app and says
 # where its graphs are, and the image built them there.
+# The page is let in only through ingress, from the Supervisor's proxy.
 exec python3 -m voice \
     --host '0.0.0.0' \
-    --port 10900
+    --port 10900 \
+    --ui-port 8099 \
+    --ui-trusted-proxy '172.30.32.2'

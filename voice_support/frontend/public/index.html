@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en" class="wa-brand-blue">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!-- Tracks --voice-primary's fallback below (an attribute can't read a CSS var). -->
+    <meta name="theme-color" content="#03a9f4" />
+    <!--
+      The ESPHome Device Builder's policy, less what this page does not need:
+      everything is same-origin (the websocket, the recordings it plays), and
+      data: is how Web Awesome draws the MDI icons. No frame-ancestors: Home
+      Assistant's ingress frames the page.
+    -->
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; connect-src 'self' ws: wss: data:; object-src 'none'; base-uri 'self'; form-action 'self'"
+    />
+    <title>Voice Support</title>
+    <!-- The server replaces __VOICE_BASE_HREF__ with where the page is
+         mounted, with both slashes: "/" or "/api/hassio_ingress/<token>/". -->
+    <base href="__VOICE_BASE_HREF__" />
+    <link rel="icon" type="image/svg+xml" href="assets/voice-support.svg" />
+    <style>
+      :root {
+        /* The page's palette: Home Assistant's theme variables when they
+           reach it, Home Assistant's defaults otherwise. */
+        --voice-primary: var(--primary-color, #03a9f4);
+        --voice-on-primary: var(--text-primary-color, #ffffff);
+        --voice-success: var(--success-color, #43a047);
+        --voice-warning: var(--warning-color, #ffa600);
+        --voice-error: var(--error-color, #db4437);
+        --voice-offline: var(--disabled-text-color, #bdbdbd);
+      }
+      :root,
+      .wa-light,
+      .wa-dark .wa-invert {
+        --wa-color-brand-fill-loud: var(--voice-primary);
+        --wa-color-brand-on-loud: var(--voice-on-primary);
+        --wa-color-brand-fill-quiet: color-mix(
+          in srgb,
+          var(--voice-primary),
+          transparent 88%
+        );
+        --wa-color-brand-on-quiet: var(--voice-primary);
+      }
+
+      body {
+        margin: 0;
+        padding: 0;
+        font-family:
+          system-ui,
+          -apple-system,
+          sans-serif;
+        background-color: var(--wa-color-surface-default, #fafafa);
+        color: var(--wa-color-text-normal, #141414);
+      }
+    </style>
+  </head>
+  <body>
+    <voice-app></voice-app>
+  </body>
+</html>

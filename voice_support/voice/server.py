@@ -1,5 +1,6 @@
 """The HTTP and websocket server Home Assistant talks to: ``/info``,
-``/run``, and ``/health`` for the container check. No page and no settings.
+``/run``, and ``/health`` for the container check. No page and no settings:
+the page is ``ui/server.py``'s, on the ingress port.
 
 Reading the audio and making sense of it are separate tasks on purpose. A
 verification holds the decoder for roughly a tenth of a second while audio
@@ -47,6 +48,7 @@ from .vad import (
     vad_gain,
 )
 from .verify import MoreAudio, Verdict, Verifier, VerifyRequest
+from .wake_debug import Recording, WakeDebug
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -59,19 +61,27 @@ VERIFIER: web.AppKey[Verifier] = web.AppKey("verifier", Verifier)
 NAME: web.AppKey[str] = web.AppKey("name", str)
 VERSION: web.AppKey[str] = web.AppKey("version", str)
 ARBITER: web.AppKey[Arbiter] = web.AppKey("arbiter", Arbiter)
+WAKE_DEBUG: web.AppKey[WakeDebug] = web.AppKey("wake_debug", WakeDebug)
 
 
 def build_app(
-    verifier: Verifier, name: str, version: str, arbiter: Arbiter | None = None
+    verifier: Verifier,
+    name: str,
+    version: str,
+    arbiter: Arbiter | None = None,
+    wake_debug: WakeDebug | None = None,
 ) -> web.Application:
     """The aiohttp application, with ``verifier`` answering on it. Every
     run shares one ``arbiter``: several satellites hearing one wake word are
-    runs that know nothing of each other."""
+    runs that know nothing of each other. With ``wake_debug``, its debug
+    mode keeps the wake words verified while it is on."""
     app = web.Application()
     app[VERIFIER] = verifier
     app[NAME] = name
     app[VERSION] = version
     app[ARBITER] = arbiter if arbiter is not None else Arbiter()
+    if wake_debug is not None:
+        app[WAKE_DEBUG] = wake_debug
     app.add_routes(
         [
             web.get("/info", _info),
@@ -180,7 +190,12 @@ async def _run(request: web.Request) -> web.WebSocketResponse:
     websocket = web.WebSocketResponse()
     await websocket.prepare(request)
 
-    run = _Run(request.app[VERIFIER], websocket, request.app[ARBITER])
+    run = _Run(
+        request.app[VERIFIER],
+        websocket,
+        request.app[ARBITER],
+        request.app.get(WAKE_DEBUG),
+    )
     reader = asyncio.create_task(run.drain(), name="voice-run-read")
     analysis = asyncio.create_task(run.analyse(), name="voice-run-analyse")
 
@@ -205,10 +220,14 @@ class _Run:
         verifier: Verifier,
         websocket: web.WebSocketResponse,
         arbiter: Arbiter | None = None,
+        wake_debug: WakeDebug | None = None,
     ) -> None:
         self.verifier = verifier
         self.websocket = websocket
         self.arbiter = arbiter if arbiter is not None else Arbiter()
+        self.wake_debug = wake_debug
+        self.recording: Recording | None = None
+        """What debug mode keeps of this run's wake word, when it is on."""
         self.audio = _Audio()
         self.start: RunStart | None = None
         self._started = asyncio.Event()
@@ -273,6 +292,8 @@ class _Run:
             await self.websocket.send_json(event.to_json())
             if isinstance(event, (WakeWordEnd, WakeWordRejected)):
                 self._verifying_since = None
+                if self.recording is not None:
+                    self.recording.answered(event)
 
     async def analyse(self) -> None:
         await self._started.wait()
@@ -305,6 +326,19 @@ class _Run:
             await self.send(WakeWordEnd(phrase, start.wake_word_audio_ms))
             return True
 
+        debug = self.wake_debug
+        self.recording = None if debug is None else debug.begin(start, self.verifier)
+        if (debug is None) or (self.recording is None):
+            return await self._verify(start, phrase)
+        try:
+            return await self._verify(start, phrase)
+        finally:
+            # Debug mode keeps it whatever became of it -- accepted, refused,
+            # answered elsewhere, or the run ended first -- in the background.
+            debug.keep(self.recording, self.audio)
+
+    async def _verify(self, start: RunStart, phrase: str) -> bool:
+        """Verify the wake word, beside any other satellite that heard it."""
         satellite = timing.satellite_id.get()
         began = time.monotonic()
         # Other satellites may have heard the same wake word: the one that
@@ -313,6 +347,8 @@ class _Run:
         key = start.satellite_id or f"run {id(self):x}"
         clarity = await self._clarity(start)
         utterance = self.arbiter.heard(key, phrase, clarity)
+        if self.recording is not None:
+            self.recording.heard(clarity, utterance)
         if clarity is not None:
             # Verified beside another satellite, the one that heard it better
             # goes first at the decoder and at Parakeet (priority.py).
@@ -339,6 +375,8 @@ class _Run:
                 wake_word_audio_ms=start.wake_word_audio_ms,
             )
             verdict = await self._judge_unless_decided(utterance, key, request)
+            if self.recording is not None:
+                self.recording.verdict = verdict
             if verdict is None:
                 # Another satellite answers, or refused it for all, while
                 # this one was still being verified.

@@ -48,7 +48,7 @@ import tempfile
 import wave
 from dataclasses import replace
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from .kaldi import (
     ResidentDecoder,
@@ -386,6 +386,15 @@ class KaldiVerifier(Verifier):
 
     def attach_ctc(self, ctc: CtcWake) -> None:
         self.ctc = ctc
+
+    def describe(self) -> dict[str, Any]:
+        return {
+            "name": "kaldi",
+            "split": self.split,
+            # Parakeet arrives a while after startup, once downloaded.
+            "second_opinion": self.ctc is not None,
+            "max_window_seconds": self.config.max_window_seconds,
+        }
 
     async def _decode(self, wake_id: str, window: bytes) -> VerifyResult:
         # A verifier asked to wait for more audio is asked again with all of

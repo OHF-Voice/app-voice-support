@@ -1,0 +1,118 @@
+/**
+ * What the page and its server say to each other over ``/ws``: the ESPHome
+ * Device Builder's message shapes, and debug mode's own data. The server
+ * side is ``voice/ui/server.py`` and ``voice/wake_debug.py``; the two ship
+ * together, so there is no version to negotiate.
+ */
+
+export interface CommandMessage {
+  command: string;
+  message_id: string;
+  args?: Record<string, unknown>;
+}
+
+export interface ResultMessage {
+  message_id: string;
+  result: unknown;
+}
+
+export interface ErrorMessage {
+  message_id: string | null;
+  error_code: string;
+  details?: string;
+}
+
+export interface EventMessage {
+  message_id: string;
+  event: string;
+  data: unknown;
+}
+
+export interface ServerInfoMessage {
+  server_version: string;
+  /** The Home Assistant user looking, when ingress said who. */
+  user_id: string | null;
+  user_name: string | null;
+  requires_auth: boolean;
+}
+
+export type SubscriptionCallback = (event: string, data: unknown) => void;
+
+// ----------------------------------------------------------------------
+// Debug mode
+
+export interface WakeDebugState {
+  /** Wake words are being kept. */
+  enabled: boolean;
+  /** Recordings kept at most; past it the oldest untagged one goes. */
+  limit: number;
+  count: number;
+  bytes: number;
+}
+
+/** What a person says a recording holds; null until someone has listened. */
+export type Tag = "wake_word" | "not_wake_word";
+
+/** What Home Assistant was told. ``unanswered``: the run ended first. */
+export type Outcome = "accepted" | "rejected" | "unanswered";
+
+export interface RecordingVerdict {
+  accepted: boolean;
+  reason: string | null;
+  confusable: string | null;
+  wake_word_audio_ms: number | null;
+  /** The verifier's scores and timings: Kaldi's ``lr_prefix``, ``lr_last``,
+   * ``confusable_margin``, ``wake_start``, ``split_ms``, ``offset_ms``;
+   * Parakeet's ``placed_ms`` and ``second_opinion``. Free-form. */
+  detail: Record<string, unknown>;
+}
+
+export interface HeardBy {
+  satellite: string;
+  clarity_db: number | null;
+  /** After the first satellite that heard it. */
+  after_ms: number;
+  /** waiting, verifying, accepted, refused, lost or gone. */
+  state: string;
+  answered: boolean;
+}
+
+export interface Recording {
+  id: string;
+  /** ISO 8601, UTC. */
+  time: string;
+  satellite_id: string | null;
+  wake_word: string;
+  wake_word_id: string;
+  /** Where the satellite's detector fired. Every ``*_ms`` is from the start
+   * of the run, not of the WAV, which starts ``audio.start_ms`` into it. */
+  detection_ms: number;
+  silence_seconds: number | null;
+  outcome: Outcome;
+  reason: string | null;
+  /** Where Home Assistant was told the wake word ends. */
+  boundary_ms: number | null;
+  /** How long the app took to answer. */
+  answer_ms: number | null;
+  /** Null when the verifier never decoded it. */
+  verdict: RecordingVerdict | null;
+  clarity_db: number | null;
+  /** Shared by every recording of one wake word heard by several
+   * satellites; null when it was never compared with another, and missing
+   * from recordings kept before it was. */
+  utterance?: string | null;
+  satellites: HeardBy[] | null;
+  verifier: Record<string, unknown>;
+  audio: {
+    start_ms: number;
+    duration_ms: number;
+    sample_rate: number;
+    bytes: number;
+    /** The loudest stretch and the quietest, in dB of full scale; missing
+     * from recordings kept before they were measured. */
+    level_db?: number | null;
+    background_db?: number | null;
+  };
+  tag: Tag | null;
+  tagged_at: string | null;
+}

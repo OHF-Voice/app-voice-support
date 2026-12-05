@@ -19,12 +19,30 @@ from .downloads import default_models_dir, ensure_model
 from .mdns import Advertiser
 from .server import build_app
 from .verify import SPLIT_PLACED, SPLITS, Verifier, load_verifier
+from .wake_debug import FOLDER as WAKE_DEBUG_FOLDER
+from .wake_debug import WakeDebug
 
 _LOGGER = logging.getLogger(__name__)
 
 DEFAULT_PORT = 10900
 
 _DIR = Path(__file__).parent.parent
+_FRONTEND = _DIR / "frontend"
+"""The built page: copied here in the image, built here by ``pnpm build``
+(``frontend/dist``) in a checkout."""
+
+
+def _default_data_dir() -> Path:
+    """The Supervisor's ``/data``, which survives updates."""
+    data = Path("/data")
+    return data if data.is_dir() else _DIR / "var"
+
+
+def _frontend_dir() -> Path | None:
+    for folder in (_FRONTEND / "dist", _FRONTEND):
+        if (folder / "index.html").is_file():
+            return folder
+    return None
 
 
 def main() -> None:
@@ -80,6 +98,29 @@ def main() -> None:
             " Supervisor is found through it instead"
         ),
     )
+    parser.add_argument(
+        "--data-dir",
+        help=(
+            "Where debug mode keeps wake word audio (default: /data in the"
+            " app, var/ beside it otherwise)"
+        ),
+    )
+    parser.add_argument(
+        "--ui-port",
+        type=int,
+        help=(
+            "Serve the app's page on this port (the app's ingress port). Off"
+            " unless given: without ingress in front of it, whoever reaches"
+            " the port can use it"
+        ),
+    )
+    parser.add_argument(
+        "--ui-trusted-proxy",
+        help=(
+            "Refuse the page to anything but this address (the Supervisor's"
+            " ingress proxy)"
+        ),
+    )
     parser.add_argument("--debug", action="store_true")
     args = parser.parse_args()
 
@@ -121,12 +162,45 @@ async def _run(args: argparse.Namespace) -> None:
     vad.preload()
     _LOGGER.debug("Detectors ready in %.0f ms", (time.monotonic() - began) * 1000)
 
-    app = build_app(verifier, NAME, __version__)
+    data_dir = Path(args.data_dir) if args.data_dir else _default_data_dir()
+    wake_config = Path(args.wake_config) if args.wake_config else None
+
+    def about() -> dict:
+        return {
+            "name": NAME,
+            "version": __version__,
+            "verifier": verifier.describe(),
+            "wake_words": [w.to_json() for w in verifier.wake_words],
+        }
+
+    wake_debug = WakeDebug(
+        data_dir / WAKE_DEBUG_FOLDER,
+        about=about,
+        config_files=[wake_config] if wake_config is not None else [],
+    )
+    await asyncio.to_thread(wake_debug.load)
+
+    app = build_app(verifier, NAME, __version__, wake_debug=wake_debug)
     runner = web.AppRunner(app, access_log=None)
     await runner.setup()
     site = web.TCPSite(runner, args.host, args.port)
     await site.start()
     _LOGGER.info("%s %s listening on %s:%s", NAME, __version__, args.host, args.port)
+
+    ui_runner = None
+    if args.ui_port:
+        from .ui.server import build_ui_app
+
+        frontend = _frontend_dir()
+        if frontend is None:
+            _LOGGER.warning("The page is not built (%s)", _FRONTEND)
+        ui_runner = web.AppRunner(
+            build_ui_app(wake_debug, frontend, __version__, args.ui_trusted_proxy),
+            access_log=None,
+        )
+        await ui_runner.setup()
+        await web.TCPSite(ui_runner, args.host, args.ui_port).start()
+        _LOGGER.info("Page on %s:%s", args.host, args.ui_port)
 
     advertiser = None
     if not args.no_mdns:
@@ -147,7 +221,10 @@ async def _run(args: argparse.Namespace) -> None:
             ctc_task.cancel()
         if advertiser is not None:
             await advertiser.stop()
+        if ui_runner is not None:
+            await ui_runner.cleanup()
         await runner.cleanup()
+        await wake_debug.stop()
         await verifier.stop()
 
 

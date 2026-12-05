@@ -98,6 +98,19 @@ RUN /usr/src/.venv/bin/python3 script/prune_runtime local /usr/src/lean-local
 
 
 # ---------------------------------------------------------------------------
+# The app's page: built once, on the build machine's own platform, since
+# what comes out is the same JavaScript for every architecture.
+# ---------------------------------------------------------------------------
+FROM --platform=$BUILDPLATFORM node:22-slim AS frontend
+
+WORKDIR /usr/src/frontend
+COPY frontend/package.json frontend/pnpm-lock.yaml ./
+RUN corepack enable && pnpm install --frozen-lockfile
+COPY frontend/ ./
+RUN pnpm run build
+
+
+# ---------------------------------------------------------------------------
 # Standalone: the same app without the Supervisor around it, for anyone
 # running it by hand or beside a Home Assistant that is not an appliance.
 #
@@ -135,6 +148,7 @@ COPY --from=builder /usr/src/voice/voice/kaldi/decoderd/verify_decoderd ./voice/
 
 COPY wake.yaml config.yaml ./
 COPY voice/ ./voice/
+COPY --from=frontend /usr/src/frontend/dist/ ./frontend/
 
 RUN \
     if [ -f voice/kaldi/decoderd/verify_decoderd ]; then \
@@ -182,6 +196,7 @@ COPY --from=builder /usr/src/voice/voice/kaldi/decoderd/verify_decoderd ./voice/
 
 COPY wake.yaml config.yaml ./
 COPY voice/ ./voice/
+COPY --from=frontend /usr/src/frontend/dist/ ./frontend/
 
 RUN \
     if [ -f voice/kaldi/decoderd/verify_decoderd ]; then \
