@@ -9,8 +9,16 @@ from __future__ import annotations
 import argparse
 import asyncio
 import logging
+import os
 import time
 from pathlib import Path
+
+# Since 1.29, the onnxruntime this app bundles sends telemetry to
+# mobile.events.data.microsoft.com by default on Linux. This app sends
+# nothing to anyone, and an add-on's operator cannot set environment
+# variables, so the opt-out goes here, before anything in this process can
+# import onnxruntime.
+os.environ.setdefault("ORT_DISABLE_TELEMETRY", "1")
 
 from aiohttp import web
 

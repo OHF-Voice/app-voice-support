@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- The container no longer phones home to Microsoft's telemetry endpoint
+  (mobile.events.data.microsoft.com) every few minutes: onnxruntime, the
+  model runtime the app uses for its second opinion, has sent telemetry
+  there by default on Linux since 1.29, and the app now turns it off
+  before the library loads, so no such calls are made at all.
 - A command that does not start with a spoken wake word ends when you stop
   speaking again, instead of after Home Assistant's 15 s deadline. This
   covers follow-up questions, `assist_satellite.ask_question` and
