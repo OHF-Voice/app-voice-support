@@ -155,6 +155,11 @@ class KaldiVerifier(Verifier):
             if wake_id in self._decodes
         ]
 
+    def knows(self, wake_word: str) -> bool:
+        """Use the same lookup here and when verifying a candidate."""
+        wake = self.config.resolve(wake_word)
+        return wake is not None and wake.id in self._decodes
+
     async def start(self) -> None:
         tools = SpeechTools.from_dir(self.config.tools_dir)
         models = {

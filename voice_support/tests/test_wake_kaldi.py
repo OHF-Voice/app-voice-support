@@ -21,6 +21,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
+from voice.kaldi.config import ServiceConfig  # noqa: E402
 from voice.protocol import ms_to_bytes  # noqa: E402
 from voice.verify import (  # noqa: E402
     SPLIT_KALDI,
@@ -90,6 +91,22 @@ class Verifier(KaldiVerifier):
 
 async def verify(verifier, audio_ms, final=False):
     return await verifier.verify(REQUEST, bytes(ms_to_bytes(audio_ms)), final)
+
+
+def test_knows_spoken_alias_of_versioned_model():
+    verifier = Verifier([])
+    wake = SimpleNamespace(id="hey_tater_v10")
+    verifier.config = ServiceConfig(
+        models={},
+        wake_words={wake.id: wake},
+        by_name={wake.id: wake, "hey_tater": wake},
+    )
+    verifier._decodes = {wake.id: None}
+    assert verifier.knows("Hey Tater")
+    assert verifier.knows(wake.id)
+    assert not verifier.knows("Hey Potato")
+    verifier._decodes.clear()
+    assert not verifier.knows("Hey Tater")
 
 
 @pytest.mark.asyncio
