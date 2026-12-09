@@ -380,6 +380,23 @@ For a development tree, `local/wake-kaldi-tools` and `local/wake-kaldi-models`
 can be symlinks into a wyoming-wake-kaldi checkout rather than copies.
 `script/stage_build` makes real copies, which is what a Docker build needs.
 
+### Load a locally prepared wake word
+
+Start the app with `--prepared-wake-dir /path/to/prepared` to read selected
+Kaldi packages from an administrator-managed directory. Each model ID has
+its own directory with `bundle.json`, `wake.yaml`, and the prebuilt graphs.
+The package's graph signature must match its phrase recipe and the running
+verifier must use the same acoustic model.
+
+Write `active.json` as a map from model ID to the SHA-256 of
+`<model_id>/bundle.json`. The app reads the file at startup. Replace the
+file atomically and send the app SIGHUP to load additional packages. Use a
+new ID for a different package. Restart the app to rebuild its set of loaded
+packages from the current list.
+
+Inspect `GET /info` for the exact digest after its decoder is ready. The
+built-in words continue to use their configured decoders during loading.
+
 ## Tests
 
 ```bash

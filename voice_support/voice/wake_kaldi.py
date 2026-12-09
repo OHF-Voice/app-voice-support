@@ -43,6 +43,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import json
 import logging
 import shutil
 import tempfile
@@ -64,6 +65,9 @@ from .kaldi import (
     prepare_model,
     train_wake_word,
 )
+from .kaldi.config import WakeWordConfig
+from .kaldi.model import PreparedModel
+from .kaldi.train import build_signature, graph_dir_for
 from .protocol import (
     SAMPLE_CHANNELS,
     SAMPLE_RATE,
@@ -114,6 +118,14 @@ PLACEMENT = "Parakeet boundary placement"
 
 BYTE_RATE = SAMPLE_RATE * SAMPLE_WIDTH
 
+
+def _check_graph_signature(graph_dir: Path, wake: WakeWordConfig) -> None:
+    """Reject stale graph caches before a decoder sees them."""
+    metadata = json.loads((graph_dir / "manifest.json").read_text("utf-8"))
+    if metadata.get("signature") != build_signature(wake):
+        raise ValueError("Prepared graphs do not match the verifier recipe")
+
+
 class KaldiVerifier(Verifier):
     """The vendored decoder, with one decode per configured wake word.
 
@@ -138,6 +150,8 @@ class KaldiVerifier(Verifier):
             # image beside the config that named them.
             self.config.train_dir = Path(train_dir)
         self._decodes: dict[str, KaldiDecode] = {}
+        self._models: dict[str, PreparedModel] = {}
+        self._prepared_lock = asyncio.Lock()
         self._pools: list[ResidentDecoder] = []
         self._shared: list[SharedDecoder] = []
         self._decoding: set[asyncio.Task[VerifyResult]] = set()
@@ -155,6 +169,11 @@ class KaldiVerifier(Verifier):
             if wake_id in self._decodes
         ]
 
+    def knows(self, wake_word: str) -> bool:
+        """Use the same lookup here and when verifying a candidate."""
+        wake = self.config.resolve(wake_word)
+        return wake is not None and wake.id in self._decodes
+
     async def start(self) -> None:
         tools = SpeechTools.from_dir(self.config.tools_dir)
         models = {
@@ -163,6 +182,7 @@ class KaldiVerifier(Verifier):
             )
             for model_id, model_config in self.config.models.items()
         }
+        self._models = models
 
         graph_dirs: dict[str, Path] = {}
         for wake_id, wake_word in self.config.wake_words.items():
@@ -223,7 +243,48 @@ class KaldiVerifier(Verifier):
             self._decodes[wake_id] = KaldiDecode(
                 wake_word, model, graph_dir, tools, pool, self.config.decoder
             )
+            if pool is None:
+                # Finding the executables does not establish that they can
+                # decode these graphs. A normal rejection on silence is fine.
+                probe = await self._decode_window(wake_id, bytes(ms_to_bytes(1000)))
+                if probe.error is not None:
+                    del self._decodes[wake_id]
+                    _LOGGER.warning("Kaldi subprocess decoder unavailable for %s", wake_id)
+                    continue
             _LOGGER.debug("Ready to verify %s", wake_id)
+
+    async def add_prepared(self, config: ServiceConfig, wake_id: str) -> None:
+        """Start a prebuilt decoder while leaving the existing pools running."""
+        async with self._prepared_lock:
+            if wake_id in self.config.wake_words:
+                raise ValueError(f"Wake word {wake_id!r} already exists")
+            wake = config.wake_words[wake_id]
+            active_model = self.config.models.get(wake.model)
+            if active_model is None or active_model != config.models[wake.model]:
+                raise ValueError("Prepared graphs need the running acoustic model")
+            if any(self.config.resolve(alias) is not None for alias in wake.names):
+                raise ValueError("Prepared wake word overlaps an existing alias")
+            if (
+                self.config.resolve(wake.phrase_text) is not None
+                or config.resolve(wake.phrase_text) is not wake
+            ):
+                raise ValueError("The spoken phrase must route to the new decoder")
+            graph_dir = graph_dir_for(config.train_dir, wake.model, wake_id)
+            await asyncio.to_thread(_check_graph_signature, graph_dir, wake)
+            tools = SpeechTools.from_dir(self.config.tools_dir)
+            model = self._models[wake.model]
+            pool = await maybe_start_decoder(
+                None, model, graph_dir, tools, self.config.decoder
+            )
+            if pool is None:
+                raise ValueError(f"Could not start a prepared decoder for {wake_id}")
+
+            self._pools.append(pool)
+            self._decodes[wake_id] = KaldiDecode(
+                wake, model, graph_dir, tools, pool, self.config.decoder
+            )
+            self.config.wake_words[wake_id] = wake
+            self.config.by_name.update(dict.fromkeys(wake.names, wake))
 
     async def stop(self) -> None:
         pools, self._pools = self._pools, []

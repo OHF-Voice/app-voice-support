@@ -48,6 +48,13 @@ sent audio, and still endpoints.
 it to function, but a ceiling that only shows up as silence is a ceiling
 nobody can debug.
 
+When a prepared catalog is enabled, the app includes `prepared_catalog: true`
+and `prepared_bundle_digests`, a map of wake-word IDs to the SHA-256 of each
+loaded package's `bundle.json`. An empty map means the app supports this
+confirmation and has loaded no prepared packages. Built-in and manually
+configured phrases have no entry. The app reports a digest only after its
+decoder started and the same ID is present in `wake_words`.
+
 ## One run
 
 ```

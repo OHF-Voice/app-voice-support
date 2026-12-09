@@ -21,6 +21,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
+from voice.kaldi.config import ServiceConfig  # noqa: E402
 from voice.protocol import ms_to_bytes  # noqa: E402
 from voice.verify import (  # noqa: E402
     SPLIT_KALDI,
@@ -90,6 +91,22 @@ class Verifier(KaldiVerifier):
 
 async def verify(verifier, audio_ms, final=False):
     return await verifier.verify(REQUEST, bytes(ms_to_bytes(audio_ms)), final)
+
+
+def test_knows_spoken_alias_of_versioned_model():
+    verifier = Verifier([])
+    wake = SimpleNamespace(id="hey_tater_v10")
+    verifier.config = ServiceConfig(
+        models={},
+        wake_words={wake.id: wake},
+        by_name={wake.id: wake, "hey_tater": wake},
+    )
+    verifier._decodes = {wake.id: None}
+    assert verifier.knows("Hey Tater")
+    assert verifier.knows(wake.id)
+    assert not verifier.knows("Hey Potato")
+    verifier._decodes.clear()
+    assert not verifier.knows("Hey Tater")
 
 
 @pytest.mark.asyncio
@@ -476,9 +493,16 @@ async def test_parakeet_work_the_verdict_does_not_need_is_dropped():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("subprocess_available", [False, True])
+@pytest.mark.parametrize(
+    ("subprocess_available", "subprocess_error", "expected"),
+    [
+        pytest.param(False, None, ["good"], id="resident-only"),
+        pytest.param(True, None, ["good", "bad"], id="subprocess-fallback"),
+        pytest.param(True, "damaged graph", ["good"], id="subprocess-failed"),
+    ],
+)
 async def test_advertises_only_wake_words_with_a_usable_decoder(
-    monkeypatch, tmp_path, subprocess_available
+    monkeypatch, tmp_path, subprocess_available, subprocess_error, expected
 ):
     from voice import wake_kaldi
 
@@ -515,11 +539,18 @@ async def test_advertises_only_wake_words_with_a_usable_decoder(
     monkeypatch.setattr(wake_kaldi, "maybe_start_shared_decoder", shared_decoder)
     monkeypatch.setattr(wake_kaldi, "maybe_start_decoder", resident_decoder)
 
+    probed = []
+
+    async def decode_window(_self, wake_id, _window):
+        probed.append(wake_id)
+        return SimpleNamespace(error=subprocess_error)
+
+    monkeypatch.setattr(KaldiVerifier, "_decode_window", decode_window)
     verifier = KaldiVerifier(tmp_path / "wake.yaml")
     await verifier.start()
-    expected = ["good", "bad"] if subprocess_available else ["good"]
     assert [word.id for word in verifier.wake_words] == expected
-    if not subprocess_available:
+    assert probed == (["bad"] if subprocess_available else [])
+    if "bad" not in expected:
         verdict = await verify(verifier, PREROLL_MS)
         assert verdict.accepted
         assert verdict.reason == "unknown_wake_word"

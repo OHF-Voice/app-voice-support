@@ -130,6 +130,11 @@ def main() -> None:
         ),
     )
     parser.add_argument("--debug", action="store_true")
+    parser.add_argument(
+        "--prepared-wake-dir",
+        type=Path,
+        help="Local prepared catalog packages and active.json, reloaded on SIGHUP",
+    )
     args = parser.parse_args()
 
     logging.basicConfig(
@@ -197,7 +202,23 @@ async def _run(args: argparse.Namespace) -> None:
     )
     await asyncio.to_thread(wake_debug.load)
 
-    app = build_app(verifier, NAME, __version__, wake_debug=wake_debug)
+    catalog = None
+    if args.prepared_wake_dir is not None:
+        from .prepared_catalog import PreparedCatalog
+        from .wake_kaldi import KaldiVerifier
+
+        if isinstance(verifier, KaldiVerifier):
+            catalog = PreparedCatalog(verifier, args.prepared_wake_dir)
+        else:
+            _LOGGER.warning("Prepared wake words need a running Kaldi verifier")
+
+    app = build_app(
+        verifier,
+        NAME,
+        __version__,
+        wake_debug=wake_debug,
+        prepared_catalog=catalog.loaded_digests if catalog is not None else None,
+    )
     runner = web.AppRunner(app, access_log=None)
     await runner.setup()
     site = web.TCPSite(runner, args.host, args.port)
@@ -234,6 +255,8 @@ async def _run(args: argparse.Namespace) -> None:
     try:
         await asyncio.Event().wait()
     finally:
+        if catalog is not None:
+            await catalog.stop()
         if ctc_task is not None:
             ctc_task.cancel()
         if advertiser is not None:

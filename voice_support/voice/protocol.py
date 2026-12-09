@@ -72,15 +72,20 @@ class AppInfo:
 
     max_run_ms: int = int(MAX_RUN_SECONDS * 1000)
     api_version: int = API_VERSION
+    prepared_bundle_digests: dict[str, str] | None = None
 
     def to_json(self) -> dict[str, Any]:
-        return {
+        result = {
             "api_version": self.api_version,
             "name": self.name,
             "version": self.version,
             "max_run_ms": self.max_run_ms,
             "wake_words": [w.to_json() for w in self.wake_words],
         }
+        if self.prepared_bundle_digests is not None:
+            result["prepared_catalog"] = True
+            result["prepared_bundle_digests"] = self.prepared_bundle_digests
+        return result
 
 
 @dataclass(frozen=True)
