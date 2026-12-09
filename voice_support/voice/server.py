@@ -18,6 +18,7 @@ leaves nobody unanswered.
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable
 import json
 import logging
 import time
@@ -62,6 +63,9 @@ NAME: web.AppKey[str] = web.AppKey("name", str)
 VERSION: web.AppKey[str] = web.AppKey("version", str)
 ARBITER: web.AppKey[Arbiter] = web.AppKey("arbiter", Arbiter)
 WAKE_DEBUG: web.AppKey[WakeDebug] = web.AppKey("wake_debug", WakeDebug)
+PREPARED_CATALOG: web.AppKey[Callable[[], dict[str, str]] | None] = web.AppKey(
+    "prepared_catalog"
+)
 
 
 def build_app(
@@ -70,6 +74,8 @@ def build_app(
     version: str,
     arbiter: Arbiter | None = None,
     wake_debug: WakeDebug | None = None,
+    *,
+    prepared_catalog: Callable[[], dict[str, str]] | None = None,
 ) -> web.Application:
     """The aiohttp application, with ``verifier`` answering on it. Every
     run shares one ``arbiter``: several satellites hearing one wake word are
@@ -79,6 +85,7 @@ def build_app(
     app[VERIFIER] = verifier
     app[NAME] = name
     app[VERSION] = version
+    app[PREPARED_CATALOG] = prepared_catalog
     app[ARBITER] = arbiter if arbiter is not None else Arbiter()
     if wake_debug is not None:
         app[WAKE_DEBUG] = wake_debug
@@ -98,12 +105,19 @@ async def _health(request: web.Request) -> web.Response:
 
 async def _info(request: web.Request) -> web.Response:
     verifier = request.app[VERIFIER]
+    wake_words = verifier.wake_words
+    get_loaded = request.app[PREPARED_CATALOG]
+    digests = None
+    if get_loaded is not None:
+        loaded = get_loaded()
+        digests = {word.id: loaded[word.id] for word in wake_words if word.id in loaded}
     info = AppInfo(
         name=request.app[NAME],
         version=request.app[VERSION],
-        wake_words=verifier.wake_words,
+        wake_words=wake_words,
         max_run_ms=bytes_to_ms(MAX_RUN_BYTES),
         api_version=API_VERSION,
+        prepared_bundle_digests=digests,
     )
     return web.json_response(info.to_json())
 

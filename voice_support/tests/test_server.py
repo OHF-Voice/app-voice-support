@@ -114,8 +114,10 @@ async def _run(verifier, start=None, command_ms=0, chunk_ms=100, pause=0.0):
         await server.close()
 
 
-async def _info(verifier):
-    server = TestServer(build_app(verifier, "Voice", "0.1.0"))
+async def _info(verifier, prepared_catalog=None):
+    server = TestServer(
+        build_app(verifier, "Voice", "0.1.0", prepared_catalog=prepared_catalog)
+    )
     await server.start_server()
     try:
         async with ClientSession() as session:
@@ -135,6 +137,17 @@ def test_info():
     assert info["wake_words"] == [{"id": "okay_nabu", "phrase": "okay nabu"}]
     # Home Assistant is told the ceiling rather than discovering it as silence
     assert info["max_run_ms"] > 0
+
+
+def test_catalog_info_only_confirms_advertised_loaded_packages():
+    verifier = FakeVerifier([])
+    assert "prepared_bundle_digests" not in run(_info(verifier))
+    unprepared = run(_info(verifier, dict))
+    assert unprepared["prepared_catalog"] is True
+    assert unprepared["prepared_bundle_digests"] == {}
+    digests = {"okay_nabu": "a" * 64, "failed_decoder": "b" * 64}
+    prepared = run(_info(verifier, digests.copy))
+    assert prepared["prepared_bundle_digests"] == {"okay_nabu": "a" * 64}
 
 
 # ----------------------------------------------------------------------
