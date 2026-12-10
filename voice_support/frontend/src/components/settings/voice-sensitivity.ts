@@ -1,7 +1,7 @@
 /**
- * The wake word sensitivity: three steps from fewer false wakes to fewer
- * misses, applied by the server as soon as one is picked
- * (``settings.py``). Only shown when there are wake words to verify.
+ * The wake word sensitivity, on the Settings page: three steps from fewer
+ * false wakes to fewer misses, applied by the server as soon as one is
+ * picked (``settings.py``). Only shown when there are wake words to verify.
  */
 import { consume } from "@lit/context";
 import { css, html, LitElement, nothing } from "lit";
@@ -11,14 +11,14 @@ import { live } from "lit/directives/live.js";
 import "@home-assistant/webawesome/dist/components/radio/radio.js";
 import "@home-assistant/webawesome/dist/components/radio-group/radio-group.js";
 
-import { apiErrorDetails } from "../api/api-error.js";
-import type { Sensitivity, SettingsState } from "../api/types.js";
-import type { VoiceApi } from "../api/voice-api.js";
-import type { LocalizeFunc } from "../common/localize.js";
-import { apiContext, localizeContext, settingsContext } from "../context/index.js";
-import { voiceStyles } from "../styles/shared.js";
-import { isSensitivity } from "../util/format.js";
-import { notifyError, notifySuccess } from "../util/notify.js";
+import { apiErrorDetails } from "../../api/api-error.js";
+import type { Sensitivity, SettingsState } from "../../api/types.js";
+import type { VoiceApi } from "../../api/voice-api.js";
+import type { LocalizeFunc } from "../../common/localize.js";
+import { apiContext, localizeContext, settingsContext } from "../../context/index.js";
+import { voiceStyles } from "../../styles/shared.js";
+import { isSensitivity } from "../../util/format.js";
+import { notifyError, notifySuccess } from "../../util/notify.js";
 
 @customElement("voice-sensitivity")
 export class VoiceSensitivity extends LitElement {
@@ -40,7 +40,6 @@ export class VoiceSensitivity extends LitElement {
     css`
       :host {
         display: block;
-        margin-bottom: var(--wa-space-l);
       }
       .card {
         display: flex;

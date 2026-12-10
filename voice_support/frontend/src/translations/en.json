@@ -8,6 +8,14 @@
     "reconnecting": "Reconnecting…",
     "version": "Version {version}"
   },
+  "nav": {
+    "label": "Pages",
+    "settings": "Settings",
+    "debug": "Debug"
+  },
+  "settings": {
+    "nothing": "Voice Support has no wake words to verify, so there is nothing to set."
+  },
   "sensitivity": {
     "heading": "Wake word sensitivity",
     "intro": "How sure Voice Support has to be before a satellite answers. Only close calls change: a wake word said clearly is accepted at every setting, and speech that is nothing like it is rejected at every setting.",

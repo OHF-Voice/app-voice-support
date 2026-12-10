@@ -1,7 +1,7 @@
-"""The app's page and its websocket, on the ingress port: the verifier's
-sensitivity (``settings.py``), and debug mode for wake word verification
-(``wake_debug.py``) -- turning it on, listening to and tagging what it kept,
-and downloading it.
+"""The app's page and its websocket, on the ingress port. The page has two:
+Settings, the verifier's sensitivity (``settings.py``), and Debug, debug mode
+for wake word verification (``wake_debug.py``) -- turning it on, listening
+to and tagging what it kept, and downloading it.
 
 Under the Supervisor the page is only ever reached through Home Assistant's
 ingress, which has logged the person in, lets only administrators open it,
@@ -122,7 +122,8 @@ async def _file(request: web.Request) -> web.StreamResponse:
     root = folder.resolve()
     path = (root / request.match_info["path"]).resolve()
     if (root not in path.parents) or not path.is_file():
-        # No routes in the page: anything that is not a file is the page.
+        # The page's own paths (/settings, /debug) and anything else that
+        # is not a file are the page, which works out which it is.
         if "." in Path(request.match_info["path"]).name:
             raise web.HTTPNotFound()
         return await _index(request)

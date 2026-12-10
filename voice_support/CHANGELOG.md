@@ -12,12 +12,15 @@
   of 21, and of 4,732 stretches of speech, music and television, 6 instead
   of 39 (0.3.1 measured the same way as this release). Of the 86 Okay Nabu wake words people sent us because the app got
   them wrong, it now gets 78 right instead of 66.
-- **Wake word sensitivity** on the Voice Support page: **Fewer false wakes**,
-  **Balanced** (the default) or **Fewer misses**, for a home where
-  satellites wake up when nobody called them, or don't answer often enough.
+- **Wake word sensitivity** on a new **Settings** page in Voice Support:
+  **Fewer false wakes**, **Balanced** (the default) or **Fewer misses**, for
+  a home where satellites wake up when nobody called them, or don't answer
+  often enough.
   It moves only close calls. At fewer false wakes, 88.1% of real wake words
   are accepted and 11 of the 787 near misses; at fewer misses, 94.9% and 38.
   A recording's details say which sensitivity it was checked at.
+- Wake word debugging, **Keep wake word audio** and the recordings it kept,
+  moved to their own **Debug** page.
 
 ## 0.3.1
 

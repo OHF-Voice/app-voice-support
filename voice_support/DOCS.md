@@ -33,8 +33,8 @@ download has finished, wake words are checked without it.
 ## Wake word sensitivity
 
 If your satellites wake up when nobody called them, or often don't answer
-when you did, open **Voice Support** in the sidebar and choose under **Wake
-word sensitivity**:
+when you did, open **Voice Support** in the sidebar, go to **Settings**, and
+choose a **Wake word sensitivity**:
 
 - **Fewer false wakes** rejects more of what only sounds like the wake word.
   Now and then you'll have to say it again.
@@ -52,8 +52,8 @@ to us.
 
 If the app refuses you when you did say the wake word, or lets something
 through that was not, it can keep what your satellites heard so you can see
-why. Open **Voice Support** in the sidebar and turn on **Keep wake word
-audio**. From then on, every wake word a satellite asks the app to check is
+why. Open **Voice Support** in the sidebar, go to **Debug**, and turn on
+**Keep wake word audio**. From then on, every wake word a satellite asks the app to check is
 kept, accepted or refused: the audio from a few seconds before it to a second
 after, and what the app made of it.
 
