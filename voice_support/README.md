@@ -386,4 +386,43 @@ can be symlinks into a wyoming-wake-kaldi checkout rather than copies.
 python3 -m pytest
 ```
 
+### Wake words people reported
+
+`tests/test_wake_audio.py` replays wake words people reported through the
+real verifier, and checks each against what it really was. The audio is
+never committed: it is people's voices, and this repository is public. It
+goes in `var/wake-audio/` (git ignores `var/`):
+
+```
+var/wake-audio/
+  okay-nabu/           any spelling of a wake word the verifier has
+    positives/*.wav    the wake word: must be accepted
+    negatives/*.wav    not the wake word: must be rejected
+```
+
+WAVs from the debug page go in as they are. Where the satellite's detection
+falls matters, and it is 1500 ms into every one of them: Home Assistant hands
+the app 1.5 s of audio before an ESPHome satellite's detection. On 51 tagged
+recordings from one household, moving it 100–700 ms either way turned 4 of
+15 rejected near misses into accepted ones. A WAV made any other way should
+be trimmed to the same shape, the phrase ending about 1.3 s in, or have a
+`<name>.json` beside it: `{"detection_ms": 2300}`, or the debug page's own
+record of it, whose answer then shows beside today's.
+
+A table of every clip's verdict is printed at the end. These are off unless
+asked for, since a clip the verifier still gets wrong fails:
+
+```bash
+python3 -m pytest -m audio
+```
+
+They need what the app needs to verify: Kaldi staged (`script/stage_build`)
+and Parakeet in `var/models`, which the app downloads on its first start, or:
+
+```bash
+python3 -c 'import asyncio, pathlib; from voice.downloads import ensure_model; asyncio.run(ensure_model(pathlib.Path("var/models")))'
+```
+
+Without either, or without any clips, they are skipped.
+
 [wyoming-wake-kaldi]: https://github.com/OHF-Voice/wyoming-wake-kaldi
