@@ -89,12 +89,14 @@ wake words are mostly below it, so the veto rarely has the chance to cost
 one; near misses Kaldi accepts are mostly above it."""
 
 SENSITIVITY_SHIFTS: dict[str, tuple[float, float]] = {
-    FEWER_FALSE_WAKES: (-0.2, -0.1),
+    FEWER_FALSE_WAKES: (-0.2, -0.25),
     BALANCED: (0.0, 0.0),
-    FEWER_MISSES: (0.2, 0.2),
+    FEWER_MISSES: (0.2, 0.05),
 }
 """What each sensitivity (``verify.SENSITIVITIES``) adds to a wake word's
-threshold and to its veto. ``veto_any`` stays where it is."""
+threshold and to its veto. ``veto_any`` stays where it is. The veto's steps
+are uneven: balanced's sits above real wake words that reach 1.6, and moving
+fewer misses' up with it lets through false wakes scored 1.78 and 1.80."""
 
 
 WAKE_WORDS: dict[str, WakeWordCtc] = {
@@ -110,17 +112,22 @@ WAKE_WORDS: dict[str, WakeWordCtc] = {
         # and every 10 s), at each sensitivity:
         #
         #                      overturn veto  real   near misses  speech/tv
-        #   fewer false wakes  0.9      1.4   88.1%  11            4
-        #   balanced           1.1      1.5   91.5%  17            6
-        #   fewer misses       1.3      1.7   94.9%  38           25
-        #   0.3.1: last/prefix at 1.2, no veto: 88.0%, 21, 39
+        #   fewer false wakes  0.9      1.4   88.0%  12            4
+        #   balanced           1.1      1.65  91.9%  18            8
+        #   fewer misses       1.3      1.7   95.0%  37           24
+        #   0.3.1: last/prefix at 1.2, no veto: 87.7%, 21, 39
         #
         # Raising Kaldi's theta_competitor instead admits the far-field near
         # misses users reported, and capping the rival margin at 0.1 more
         # than doubles the near misses let through.
         threshold=1.1,
         overrides=OVERRIDABLE | {"confusable"},
-        veto=1.5,
+        # 1.5 at first, which refused two of one household's real wake
+        # words (1.54, 1.61). Between 1.5 and 1.65 it refused 3 of the 1,868
+        # real wake words, one detector-fired near miss ("okay okay"), and 2
+        # of the 10 speech and television windows it refuses below veto_any.
+        # Raising VETO_MARGIN instead lets through more television.
+        veto=1.65,
         # Only television and overheard speech got near: costs none of the
         # real wake words, and halves what the veto alone leaves of the
         # speech and television windows.

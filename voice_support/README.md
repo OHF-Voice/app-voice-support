@@ -71,10 +71,11 @@ office-multicap corpus, 91% of those wake words were verified, the child's
 88%.
 
 An Okay Nabu that Kaldi accepts is put to Parakeet as well, which refuses it
-(`vetoed`) when it scores the window above 2.0, or above 1.5 when Kaldi found
-a confusable within 0.03 per frame of the wake phrase (`voice/ctc_wake.py`).
-Most real wake words are clear of that margin; most near misses Kaldi
-accepts are not.
+(`vetoed`) when it scores the window above 2.0, or above 1.65 when Kaldi
+found a confusable that explains it at least 0.03 per frame better than the
+wake phrase, short of the 0.1 that refuses it (`voice/ctc_wake.py`). Most
+real wake words are clear of that margin; most near misses Kaldi accepts are
+not.
 
 The thresholds move with the sensitivity a person picks on the app's page
 (`voice/settings.py`, stored in `<data>/settings.json`). Measured on 1,868
@@ -86,17 +87,21 @@ and television (the detector never fires on them; cut where it would at a
 
 | Sensitivity             | Overturn | Veto | Real  | Near misses fired | All near misses | Speech, TV |
 | ----------------------- | -------- | ---- | ----- | ----------------- | --------------- | ---------- |
-| Fewer false wakes       | 0.9      | 1.4  | 88.1% | 11                | 67              | 4          |
-| Balanced (the default)  | 1.1      | 1.5  | 91.5% | 17                | 99              | 6          |
-| Fewer misses            | 1.3      | 1.7  | 94.9% | 38                | 210             | 25         |
-| 0.3.1 (no `confusable`) | 1.2      | —    | 88.0% | 21                | 134             | 39         |
+| Fewer false wakes       | 0.9      | 1.4  | 88.0% | 12                | 67              | 4          |
+| Balanced (the default)  | 1.1      | 1.65 | 91.9% | 18                | 110             | 8          |
+| Fewer misses            | 1.3      | 1.7  | 95.0% | 37                | 208             | 24         |
+| 0.3.1 (no `confusable`) | 1.2      | —    | 87.7% | 21                | 136             | 39         |
 
-Of 86 Okay Nabu wake words users reported getting wrong (`pytest -m audio`),
-balanced gets 78 right, 0.3.1 66. The three households that sent them each
-do best at a different step: one gets 49 of its 51 right at fewer misses,
-another 24 of 24 at fewer false wakes, the third 8 of 11 at balanced. The
-veto above 2.0 stays where it is at every step. Hey Jarvis's and Hey Mycroft's thresholds move by the same
-0.2, untested.
+Of 138 Okay Nabu recordings users sent (`pytest -m audio`), most because the
+app got them wrong, balanced gets 109 right, 0.3.1 97. The four households
+that sent them do best at different steps: two at fewer misses (49 of 51,
+31 of 43), two at fewer false wakes (31 of 33, 8 of 11).
+
+The veto moves less than the overturn threshold, to 1.4 and 1.7: at 1.5,
+balanced refused two of one household's real wake words (1.54 and 1.61), and
+moving fewer misses' up as far lets through false wakes scored 1.78 and
+1.80. The veto above 2.0 stays where it is at every step. Hey Jarvis's and
+Hey Mycroft's thresholds move by the same 0.2, untested.
 
 ## Which satellite answers
 
@@ -444,6 +449,9 @@ asked for, since a clip the verifier still gets wrong fails:
 python3 -m pytest -m audio
 ```
 
+They run at the balanced sensitivity; to replay them at another, set
+`WAKE_AUDIO_SENSITIVITY` to `fewer_false_wakes` or `fewer_misses`.
+
 They need what the app needs to verify: Kaldi staged (`script/stage_build`)
 and Parakeet in `var/models`, which the app downloads on its first start, or:
 
@@ -452,5 +460,13 @@ python3 -c 'import asyncio, pathlib; from voice.downloads import ensure_model; a
 ```
 
 Without either, or without any clips, they are skipped.
+
+A replay gives the app's verdict to the last digit only with what the image
+runs: its Kaldi build (rhasspy-speech at the revision the `Dockerfile` pins,
+and `verify_decoderd` built against it with
+`voice/kaldi/decoderd/build.sh`), its onnxruntime and numpy, and one OpenBLAS
+thread (`tests/conftest.py` sets that). With other versions, Kaldi's and
+Parakeet's scores move by a few hundredths or thousandths, which turns a
+wake word right at a threshold.
 
 [wyoming-wake-kaldi]: https://github.com/OHF-Voice/wyoming-wake-kaldi

@@ -1,5 +1,12 @@
 """What the tests share."""
 
+import os
+
+# As the image runs (Dockerfile): with OpenBLAS's threads, Parakeet's score
+# for a wake word comes out a few thousandths different, which is enough to
+# turn a verdict right at a threshold. Set before anything imports numpy.
+os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
+
 
 def pytest_terminal_summary(terminalreporter) -> None:
     """Every wake word clip's verdict in one table (``test_wake_audio.py``),

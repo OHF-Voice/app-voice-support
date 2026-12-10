@@ -26,9 +26,11 @@ A table of every clip's verdict is printed at the end of the run
 
 The verifier is the app's own, set up as the app sets it up: ``wake.yaml``,
 its graphs in ``var/wake-train``, and Parakeet's second opinion from
-``var/models``. Each clip is fed to it as a run's audio would arrive: up to
-the detection, then further whenever it asks. Without Kaldi staged
-(``script/stage_build``) or Parakeet downloaded, these are skipped.
+``var/models``, at the balanced sensitivity unless ``WAKE_AUDIO_SENSITIVITY``
+names another (``verify.SENSITIVITIES``). Each clip is fed to it as a run's
+audio would arrive: up to the detection, then further whenever it asks.
+Without Kaldi staged (``script/stage_build``) or Parakeet downloaded, these
+are skipped.
 """
 
 import asyncio
@@ -54,6 +56,7 @@ from voice.protocol import (  # noqa: E402
     ms_to_bytes,
 )
 from voice.verify import (  # noqa: E402
+    BALANCED,
     MoreAudio,
     Verdict,
     Verifier,
@@ -67,6 +70,7 @@ CLIPS_DIR = Path(os.environ.get("WAKE_AUDIO_DIR") or APP_DIR / "var" / "wake-aud
 WAKE_CONFIG = APP_DIR / "wake.yaml"
 TRAIN_DIR = APP_DIR / "var" / "wake-train"
 PARAKEET_DIR = APP_DIR / "var" / "models" / MODEL
+SENSITIVITY = os.environ.get("WAKE_AUDIO_SENSITIVITY") or BALANCED
 
 POSITIVES = "positives"
 NEGATIVES = "negatives"
@@ -216,6 +220,7 @@ def judge():
 
     with asyncio.Runner() as runner:
         verifier = load_verifier(WAKE_CONFIG, TRAIN_DIR)
+        verifier.set_sensitivity(SENSITIVITY)
         try:
             runner.run(verifier.start())
         except Exception as err:  # pylint: disable=broad-except

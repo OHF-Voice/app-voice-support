@@ -145,15 +145,15 @@ async def test_a_refusal_the_wake_word_keeps_is_not_scored():
 
 
 async def test_the_veto_needs_a_confusable_margin_below_the_any_limit():
-    # 1.8 is over the veto (1.5) but under veto_any (2.0)
+    # 1.8 is over the veto (1.65) but under veto_any (2.0)
     assert (await scored(1.8).veto("okay_nabu", 0.05, ENCODED)).overturned
     assert not (await scored(1.8).veto("okay_nabu", 0.01, ENCODED)).overturned
     assert not (await scored(1.8).veto("okay_nabu", None, ENCODED)).overturned
     # Over veto_any, whatever Kaldi's margin
     assert (await scored(2.1).veto("okay_nabu", None, ENCODED)).overturned
     assert (await scored(2.1).veto("okay_nabu", -0.2, ENCODED)).overturned
-    # Under the veto
-    assert not (await scored(1.4).veto("okay_nabu", 0.05, ENCODED)).overturned
+    # Under the veto: a real wake word one household's satellite scored 1.61
+    assert not (await scored(1.6).veto("okay_nabu", 0.05, ENCODED)).overturned
 
 
 async def test_the_sensitivity_moves_the_veto_but_not_the_any_limit():
@@ -161,8 +161,9 @@ async def test_the_sensitivity_moves_the_veto_but_not_the_any_limit():
 
     # 1.45: vetoed only where false wakes matter most (1.4)
     assert (await scored(1.45).veto("okay_nabu", 0.05, ENCODED, FEWER_FALSE_WAKES)).overturned
-    # 1.6: let through where misses matter most (1.7)
-    assert not (await scored(1.6).veto("okay_nabu", 0.05, ENCODED, FEWER_MISSES)).overturned
+    # 1.68: let through where misses matter most (1.7), not at balanced (1.65)
+    assert not (await scored(1.68).veto("okay_nabu", 0.05, ENCODED, FEWER_MISSES)).overturned
+    assert (await scored(1.68).veto("okay_nabu", 0.05, ENCODED)).overturned
     # 2.1 is over veto_any at every sensitivity
     assert (await scored(2.1).veto("okay_nabu", 0.0, ENCODED, FEWER_MISSES)).overturned
 
