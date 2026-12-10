@@ -23,12 +23,30 @@ and the others go back to sleep, instead of whichever happened to be first.
 ## Setup
 
 There is none. Install the app, start it, and Home Assistant will offer to set
-it up; there is nothing to fill in and nothing to configure.
+it up; there is nothing to fill in.
 
 The first time it starts, the app downloads a speech model of about 174 MB
 (NVIDIA's Parakeet, licensed CC-BY-4.0) that it uses to give a second opinion
-when the first check refuses a wake word, and to find where your command
-begins. Until the download has finished, wake words are checked without it.
+on the first check, and to find where your command begins. Until the
+download has finished, wake words are checked without it.
+
+## Wake word sensitivity
+
+If your satellites wake up when nobody called them, or often don't answer
+when you did, open **Voice Support** in the sidebar and choose under **Wake
+word sensitivity**:
+
+- **Fewer false wakes** rejects more of what only sounds like the wake word.
+  Now and then you'll have to say it again.
+- **Balanced** is the default.
+- **Fewer misses** accepts more wake words said quickly, quietly or with an
+  accent. Expect the odd false wake.
+
+It changes only close calls: a wake word said clearly is accepted at every
+setting, and talk that sounds nothing like it is rejected at every setting.
+It applies to all your satellites at once, from the next wake word on. If
+neither direction helps, keep what your satellites hear (below) and send it
+to us.
 
 ## When it gets a wake word wrong
 
@@ -74,7 +92,8 @@ It currently verifies **Okay Nabu**, **Hey Jarvis** and **Hey Mycroft**, in
 English. Any other wake word, including a custom one, is left alone.
 
 How long a pause ends your command is still the **voice assistant
-sensitivity** you set on the satellite. Nothing here is configured.
+sensitivity** you set on the satellite. The wake word sensitivity here does
+not change it.
 
 On x86-64, a future version will need a CPU with x86-64-v2 (SSE4.2 and POPCNT,
 among others), which most CPUs made since about 2010 have. If Home Assistant

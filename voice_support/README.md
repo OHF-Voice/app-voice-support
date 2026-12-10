@@ -60,15 +60,43 @@ now"). On its own it is too strict for some voices: on the office-multicap
 corpus (four Voice PEs, six speakers, the detector at 0.40) it verified 69%
 of the wake words the detector caught, and 25% of a child's.
 
-A `prefix` or `last` refusal gets a second opinion from Parakeet's CTC head
+A refusal gets a second opinion from Parakeet's CTC head
 (`voice/wake_ratio.py`, from voice-incubator): how much worse "okay nabu"
 explains the pre-roll than ordinary speech does, per frame, with near misses
-as rivals. Below the wake word's threshold the refusal is overturned. A
-`confusable` refusal stands: telling "nabu" from "now" needs Kaldi's
-lexicon. With it, 91% of those wake words were verified, the child's 88%; of
-near misses the detector fired on ("okay natalie", "okay now", synthesized
-in a room) 21.9% got through against Kaldi's 10.1%, and of 1.5 s windows of
-overheard speech and television 0.29% against 0.19%.
+as rivals. Below the wake word's threshold the refusal is overturned. For
+Hey Jarvis and Hey Mycroft only a `prefix` or `last` refusal is put to it;
+for Okay Nabu a `confusable` one is too, since Kaldi loses "nabu" to "now"
+on 90 of the 163 real wake words it refuses that way. With it, on the
+office-multicap corpus, 91% of those wake words were verified, the child's
+88%.
+
+An Okay Nabu that Kaldi accepts is put to Parakeet as well, which refuses it
+(`vetoed`) when it scores the window above 2.0, or above 1.5 when Kaldi found
+a confusable within 0.03 per frame of the wake phrase (`voice/ctc_wake.py`).
+Most real wake words are clear of that margin; most near misses Kaldi
+accepts are not.
+
+The thresholds move with the sensitivity a person picks on the app's page
+(`voice/settings.py`, stored in `<data>/settings.json`). Measured on 1,868
+real Okay Nabu windows from Voice PEs' NS and AEC taps (people, the Wake
+Word Collective and TTS played in a room), 3,997 synthesized near misses
+(787 the detector fires on) and 4,732 windows of speech, music, a quiet room
+and television (the detector never fires on them; cut where it would at a
+0.05 cutoff, and every 10 s):
+
+| Sensitivity             | Overturn | Veto | Real  | Near misses fired | All near misses | Speech, TV |
+| ----------------------- | -------- | ---- | ----- | ----------------- | --------------- | ---------- |
+| Fewer false wakes       | 0.9      | 1.4  | 88.1% | 11                | 67              | 4          |
+| Balanced (the default)  | 1.1      | 1.5  | 91.5% | 17                | 99              | 6          |
+| Fewer misses            | 1.3      | 1.7  | 94.9% | 38                | 210             | 25         |
+| 0.3.1 (no `confusable`) | 1.2      | —    | 88.0% | 21                | 134             | 39         |
+
+Of 86 Okay Nabu wake words users reported getting wrong (`pytest -m audio`),
+balanced gets 78 right, 0.3.1 66. The three households that sent them each
+do best at a different step: one gets 49 of its 51 right at fewer misses,
+another 24 of 24 at fewer false wakes, the third 8 of 11 at balanced. The
+veto above 2.0 stays where it is at every step. Hey Jarvis's and Hey Mycroft's thresholds move by the same
+0.2, untested.
 
 ## Which satellite answers
 

@@ -5,7 +5,9 @@ Two things, both from voice-incubator, where they run on every call:
 * **a second opinion** on a wake word Kaldi refused on its `prefix` or `last`
   test (``wake_ratio``): those ask whether the window is the wake word or
   just speech, which a speech model answers well and Kaldi's thresholds
-  answer badly for some voices. A `confusable` refusal stands.
+  answer badly for some voices. For "okay nabu", also on a `confusable`
+  refusal, and on an acceptance: a score far above the threshold refuses
+  a wake word Kaldi let through (the veto, ``WakeWordCtc.veto``).
 * **where the wake phrase ends**, found again in the CTC evidence, so that
   speech-to-text starts where the command does.
 
@@ -15,6 +17,13 @@ words the detector caught, a child's 25%; with the second opinion at 1.2,
 91% (88%). Of near misses the detector fired on ("okay natalie", "okay
 now", in a room, synthesized), Kaldi accepted 10.1% and the two together
 21.9%; of 1.5 s windows of overheard speech and television, 0.19% and 0.29%.
+
+Neither does the other's job. Parakeet's score alone, without Kaldi, matches
+the two together only where both accept about 88% of real wake words; to
+accept 91.5% it lets through 25 detector-fired near misses of 787 where the
+two let through 17, and 17 windows of speech and television of 4,732 where
+they let through 6. Kaldi tests the phrase in parts, so "nabu nabu" fails
+its `prefix` test, and it accepts outright wake words Parakeet scores 1.0-1.5.
 """
 
 from __future__ import annotations
@@ -33,6 +42,7 @@ from .ctc.runtime import release_memory
 from .ctc.wake import LEAD, WakeConfig, WakeVerifier
 from .priority import PriorityLock
 from .timing import timed_lock
+from .verify import BALANCED, FEWER_FALSE_WAKES, FEWER_MISSES
 from .wake_ratio import OVERRIDABLE, RatioVerdict, WakeRatio
 
 _LOGGER = logging.getLogger(__name__)
@@ -54,20 +64,67 @@ class WakeWordCtc:
     end and where Kaldi ended the phrase."""
 
     threshold: float | None = None
-    """The second opinion's (``wake_ratio``); None for none."""
+    """The second opinion's (``wake_ratio``) at the balanced sensitivity;
+    None for none."""
 
     rivals: tuple[str, ...] = field(default_factory=tuple)
     """Near misses that keep a rejection the score alone would overturn."""
+
+    overrides: frozenset[str] = OVERRIDABLE
+    """The Kaldi refusals the second opinion may overturn."""
+
+    veto: float | None = None
+    """At the balanced sensitivity, a score above which a Kaldi acceptance is
+    refused after all, when a confusable explained the window at least
+    ``VETO_MARGIN`` per frame better than the wake phrase (short of the
+    margin that refuses it)."""
+
+    veto_any: float | None = None
+    """A score above which any Kaldi acceptance is refused."""
+
+
+VETO_MARGIN = 0.03
+"""Kaldi's confusable margin from which ``WakeWordCtc.veto`` applies. Real
+wake words are mostly below it, so the veto rarely has the chance to cost
+one; near misses Kaldi accepts are mostly above it."""
+
+SENSITIVITY_SHIFTS: dict[str, tuple[float, float]] = {
+    FEWER_FALSE_WAKES: (-0.2, -0.1),
+    BALANCED: (0.0, 0.0),
+    FEWER_MISSES: (0.2, 0.2),
+}
+"""What each sensitivity (``verify.SENSITIVITIES``) adds to a wake word's
+threshold and to its veto. ``veto_any`` stays where it is."""
 
 
 WAKE_WORDS: dict[str, WakeWordCtc] = {
     "okay_nabu": WakeWordCtc(
         spellings=("okay nabu", "okay naboo", "ok nabu", "ok naboo", "okay now"),
         partial=("okay now",),
-        # 1.3 in voice-incubator. Here 1.2 kept 91.4% of wake words against
-        # 92.1%, and let through 21.6% of near misses against 24.7% -- 5.8% of
-        # "okay now" against 9.5% (with SciPy's FFT, as voice-incubator has it).
-        threshold=1.2,
+        # 1.3 in voice-incubator, 1.2 here until `confusable` refusals were
+        # overturned too and the veto came. Against 1,868 real wake words
+        # (Voice PE NS and AEC taps, people and Wake Word Collective and TTS
+        # playback), 787 synthesized near misses the detector fired on, and
+        # 4,732 windows of speech, music, a quiet room and television (the
+        # detector never fires on them; cut where it would at a 0.05 cutoff,
+        # and every 10 s), at each sensitivity:
+        #
+        #                      overturn veto  real   near misses  speech/tv
+        #   fewer false wakes  0.9      1.4   88.1%  11            4
+        #   balanced           1.1      1.5   91.5%  17            6
+        #   fewer misses       1.3      1.7   94.9%  38           25
+        #   0.3.1: last/prefix at 1.2, no veto: 88.0%, 21, 39
+        #
+        # Raising Kaldi's theta_competitor instead admits the far-field near
+        # misses users reported, and capping the rival margin at 0.1 more
+        # than doubles the near misses let through.
+        threshold=1.1,
+        overrides=OVERRIDABLE | {"confusable"},
+        veto=1.5,
+        # Only television and overheard speech got near: costs none of the
+        # real wake words, and halves what the veto alone leaves of the
+        # speech and television windows.
+        veto_any=2.0,
         # The verifier's confusables (wake.yaml) less the 25 that beat "okay
         # nabu" by more than 0.3 per frame on over 1% of the real wake words
         # the score overturns ("now", "new", "near", "night", "boo", "maybe").
@@ -187,17 +244,68 @@ class CtcWake:
         )
         return Encoded(log_probs, frame_seconds)
 
+    def overrides(self, wake_id: str) -> frozenset[str]:
+        """The Kaldi refusals of this wake word the second opinion may
+        overturn: none without a second opinion for it."""
+        if wake_id not in self._ratios:
+            return frozenset()
+        return self.wake_words[wake_id].overrides
+
+    def vetoes(self, wake_id: str) -> bool:
+        """Whether a Kaldi acceptance of this wake word is put to the score
+        as well (``veto``)."""
+        wake = self.wake_words.get(wake_id)
+        return (
+            wake_id in self._ratios
+            and wake is not None
+            and (wake.veto is not None or wake.veto_any is not None)
+        )
+
     async def second_opinion(
-        self, wake_id: str, rejected_by: str | None, encoded: Encoded
+        self,
+        wake_id: str,
+        rejected_by: str | None,
+        encoded: Encoded,
+        sensitivity: str = BALANCED,
     ) -> RatioVerdict | None:
         """Whether a Kaldi rejection is overturned, from the encoder's view of
         the second opinion's window; None when it may not be."""
         ratio = self._ratios.get(wake_id)
         if ratio is None:
             return None
-        if rejected_by not in OVERRIDABLE:
+        wake = self.wake_words[wake_id]
+        if rejected_by not in wake.overrides or wake.threshold is None:
             return RatioVerdict(False)
-        return await asyncio.to_thread(ratio.judge_log_probs, encoded.log_probs)
+        threshold = wake.threshold + SENSITIVITY_SHIFTS[sensitivity][0]
+        return await asyncio.to_thread(
+            ratio.judge_log_probs, encoded.log_probs, True, threshold
+        )
+
+    async def veto(
+        self,
+        wake_id: str,
+        margin: float | None,
+        encoded: Encoded,
+        sensitivity: str = BALANCED,
+    ) -> RatioVerdict | None:
+        """Whether a Kaldi acceptance is refused after all (``overturned``),
+        given Kaldi's confusable margin for it; None when it cannot be."""
+        ratio = self._ratios.get(wake_id)
+        wake = self.wake_words.get(wake_id)
+        if ratio is None or wake is None:
+            return None
+        limits = [] if wake.veto_any is None else [wake.veto_any]
+        if wake.veto is not None and margin is not None and margin >= VETO_MARGIN:
+            limits.append(wake.veto + SENSITIVITY_SHIFTS[sensitivity][1])
+        if not limits:
+            return None
+        judged = await asyncio.to_thread(ratio.judge_log_probs, encoded.log_probs)
+        if judged.score is None:
+            # Too short to hold the phrase: nothing to refuse it on.
+            return RatioVerdict(False)
+        return RatioVerdict(
+            judged.score > min(limits), judged.score, judged.rival, judged.rival_margin
+        )
 
     async def place(
         self, wake_id: str, encoded: Encoded, offset: float, kaldi_end: float

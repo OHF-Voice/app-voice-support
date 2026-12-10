@@ -5,7 +5,7 @@
  */
 import { createContext } from "@lit/context";
 
-import type { Recording, WakeDebugState } from "../api/types.js";
+import type { Recording, SettingsState, WakeDebugState } from "../api/types.js";
 import type { VoiceApi } from "../api/voice-api.js";
 import type { LocalizeFunc } from "../common/localize.js";
 
@@ -24,4 +24,10 @@ export interface WakeDebugView {
 
 export const wakeDebugContext = createContext<WakeDebugView | null>(
   Symbol("voice-wake-debug")
+);
+
+/** The settings as the server last said; null until it has, and for a
+ * server too old to have any. */
+export const settingsContext = createContext<SettingsState | null>(
+  Symbol("voice-settings")
 );

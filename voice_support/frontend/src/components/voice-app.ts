@@ -1,7 +1,7 @@
 /**
  * The page's shell: connects to the server, keeps what it last said about
- * debug mode, and provides what every component consumes (the API,
- * localize, light or dark, debug mode).
+ * the settings and debug mode, and provides what every component consumes
+ * (the API, localize, light or dark, the settings, debug mode).
  */
 import { provide } from "@lit/context";
 import { mdiAccountVoice } from "@mdi/js";
@@ -12,13 +12,14 @@ import toast from "sonner-js";
 import "@home-assistant/webawesome/dist/components/icon/icon.js";
 import "@home-assistant/webawesome/dist/components/spinner/spinner.js";
 
-import type { Recording, WakeDebugState } from "../api/types.js";
+import type { Recording, SettingsState, WakeDebugState } from "../api/types.js";
 import { VoiceApi } from "../api/voice-api.js";
 import { activeLocale, type LocalizeFunc, makeLocalize } from "../common/localize.js";
 import {
   apiContext,
   darkModeContext,
   localizeContext,
+  settingsContext,
   type WakeDebugView,
   wakeDebugContext,
 } from "../context/index.js";
@@ -27,6 +28,7 @@ import { applyDarkMode, prefersDark, watchDarkMode } from "../util/dark-mode.js"
 import { upsert } from "../util/recordings.js";
 import { registerMdiIcons } from "../util/register-icons.js";
 
+import "./voice-sensitivity.js";
 import "./wake-debug/voice-wake-debug.js";
 
 registerMdiIcons({ "account-voice": mdiAccountVoice });
@@ -47,6 +49,10 @@ export class VoiceApp extends LitElement {
   @provide({ context: wakeDebugContext })
   @state()
   private _wakeDebug: WakeDebugView | null = null;
+
+  @provide({ context: settingsContext })
+  @state()
+  private _settings: SettingsState | null = null;
 
   @state() private _connected = false;
   /** What the server said it is, once it has. */
@@ -160,6 +166,9 @@ export class VoiceApp extends LitElement {
     try {
       await this.api.subscribe((event, data) => {
         switch (event) {
+          case "settings/state":
+            this._settings = data as SettingsState;
+            return;
           case "wake_debug/state":
             state = data as WakeDebugState;
             break;
@@ -203,7 +212,11 @@ export class VoiceApp extends LitElement {
             ? html`<div class="connecting" role="status">
                 <wa-spinner></wa-spinner>${this._localize("layout.connecting")}
               </div>`
-            : html`<voice-wake-debug></voice-wake-debug>`
+            : html`${
+                  this._settings?.adjustable
+                    ? html`<voice-sensitivity></voice-sensitivity>`
+                    : nothing
+                }<voice-wake-debug></voice-wake-debug>`
         }
       </main>
       ${

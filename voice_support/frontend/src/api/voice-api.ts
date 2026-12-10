@@ -4,7 +4,8 @@
  * The connection, dispatch, reconnect and liveness core of the ESPHome
  * Device Builder's ``ESPHomeAPI`` (esphome/device-builder-frontend,
  * Apache-2.0), without its login (ingress has logged the person in) or its
- * streaming commands, and with debug mode's commands in their place. Audio
+ * streaming commands, and with the sensitivity's and debug mode's commands
+ * in their place. Audio
  * and the archive are not on the socket: they are plain URLs
  * (``recordingUrl``, ``archiveUrl``) the browser fetches itself.
  */
@@ -18,6 +19,8 @@ import type {
   Recording,
   ResultMessage,
   ServerInfoMessage,
+  Sensitivity,
+  SettingsState,
   SubscriptionCallback,
   Tag,
   WakeDebugState,
@@ -102,17 +105,22 @@ export class VoiceApi {
   }
 
   // ------------------------------------------------------------------
-  // Debug mode
+  // Settings and debug mode
 
-  /** Hear the server's events: at once ``wake_debug/state`` and
-   * ``wake_debug/recordings`` (all of them), then ``wake_debug/recording``
-   * (one new or retagged), ``wake_debug/removed`` (their ids) and
-   * ``wake_debug/state`` as they happen. Lost on a disconnect: subscribe
-   * again on the next ``onConnected``. */
+  /** Hear the server's events: at once ``wake_debug/state``,
+   * ``wake_debug/recordings`` (all of them) and ``settings/state``, then
+   * ``wake_debug/recording`` (one new or retagged), ``wake_debug/removed``
+   * (their ids), ``wake_debug/state`` and ``settings/state`` as they
+   * happen. Lost on a disconnect: subscribe again on the next
+   * ``onConnected``. */
   async subscribe(callback: SubscriptionCallback): Promise<void> {
     const messageId = this._nextMessageId();
     this._subscriptions.set(messageId, callback);
     await this._send<unknown>("subscribe", undefined, 10000, messageId);
+  }
+
+  setSensitivity(sensitivity: Sensitivity): Promise<SettingsState> {
+    return this.sendCommand<SettingsState>("settings/sensitivity", { sensitivity });
   }
 
   setDebugMode(enabled: boolean): Promise<WakeDebugState> {
