@@ -14,7 +14,8 @@ arch:
 init: false
 # Announced to Home Assistant over the Supervisor's discovery API, which
 # starts a config flow in the integration of the same name. There is nothing
-# for anyone to fill in: installing the app is the whole setup.
+# for anyone to fill in: installing the app is the whole setup. The one
+# choice, the wake word sensitivity, is made on the app's page.
 discovery:
   - voice_support
 # Home Assistant reaches the app by its container hostname on the Supervisor

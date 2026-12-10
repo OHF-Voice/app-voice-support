@@ -1,5 +1,28 @@
 # Changelog
 
+## Unreleased
+
+- "Okay Nabu" is checked more closely. A wake word the first check refused
+  because it sounded more like "okay now" (or another near miss) now gets
+  the second opinion too, and the second opinion can now reject a wake word
+  the first check accepted when it is sure that was not it; the page says
+  **Second opinion rejected what Kaldi accepted**. Of 1,868 real wake words
+  recorded on Voice PEs, 91.9% are accepted instead of 87.7%. Of 787 made-up
+  near misses that the wake word detector fires on, 18 are accepted instead
+  of 21, and of 4,732 stretches of speech, music and television, 8 instead
+  of 39 (0.3.1 measured the same way as this release). Of 138 Okay Nabu
+  recordings people sent us, most because the app got them wrong, it now
+  gets 109 right instead of 97.
+- **Wake word sensitivity** on a new **Settings** page in Voice Support:
+  **Fewer false wakes**, **Balanced** (the default) or **Fewer misses**, for
+  a home where satellites wake up when nobody called them, or don't answer
+  often enough.
+  It moves only close calls. At fewer false wakes, 88.0% of real wake words
+  are accepted and 12 of the 787 near misses; at fewer misses, 95.0% and 37.
+  A recording's details say which sensitivity it was checked at.
+- Wake word debugging, **Keep wake word audio** and the recordings it kept,
+  moved to their own **Debug** page.
+
 ## 0.3.1
 
 - Fewer near misses are accepted as "Okay Nabu". The search for the rivals a
