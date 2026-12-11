@@ -30,7 +30,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Callable, Iterable
+import re
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -40,6 +41,7 @@ import numpy as np
 from .ctc.model import CtcModel
 from .ctc.runtime import release_memory
 from .ctc.wake import LEAD, WakeConfig, WakeVerifier
+from .kaldi import ListEdit
 from .priority import PriorityLock
 from .timing import timed_lock
 from .verify import BALANCED, FEWER_FALSE_WAKES, FEWER_MISSES
@@ -195,6 +197,40 @@ def _normalized(phrase: str) -> str:
     return " ".join(phrase.split()).casefold()
 
 
+SPELLING = re.compile(r"[a-z']+(?: [a-z']+)*")
+"""A spelling or a rival as the page may give one: words of letters, as
+Parakeet writes them (``wake_ratio`` spells them in its lowercase pieces)."""
+
+
+def check_spelling(text: str) -> str:
+    """``text`` as a spelling or a rival, or ValueError."""
+    spelled = _normalized(text)
+    if not SPELLING.fullmatch(spelled):
+        raise ValueError(f"{text.strip()!r} is not written in letters a to z")
+    return spelled
+
+
+def edited_spellings(wake: WakeWordCtc, edit: ListEdit) -> tuple[str, ...]:
+    """The wake word's spellings with a person's ``edit``: the first is the
+    one the second opinion scores. All of them taken out leaves them as
+    shipped, since the wake word must be spelled somehow."""
+    spellings = tuple(_normalized(s) for s in edit.apply(list(wake.spellings)))
+    return spellings or wake.spellings
+
+
+def edited_rivals(
+    wake: WakeWordCtc, edit: ListEdit, spellings: tuple[str, ...]
+) -> tuple[str, ...]:
+    """The wake word's rivals with a person's ``edit``; a spelling of the
+    wake word is never its own rival."""
+    spelled = {_normalized(s) for s in spellings}
+    return tuple(
+        dict.fromkeys(
+            _normalized(r) for r in edit.apply(list(wake.rivals)) if _normalized(r) not in spelled
+        )
+    )
+
+
 def to_float(pcm: bytes) -> np.ndarray:
     return np.frombuffer(pcm, dtype=np.int16).astype(np.float32) / 32768.0
 
@@ -223,14 +259,10 @@ class CtcWake:
         self.wake_words = wake_words
         self._ratios: dict[str, WakeRatio] = {}
         self._placers: dict[str, WakeVerifier] = {}
+        self._words: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {}
+        """Each wake word's spellings and rivals, as its graphs were built."""
         for wake_id, wake in wake_words.items():
-            if wake.threshold is not None:
-                ratio = WakeRatio(wake.spellings[0], threshold=wake.threshold, rivals=wake.rivals)
-                ratio.train(model)
-                self._ratios[wake_id] = ratio
-            self._placers[wake_id] = WakeVerifier(
-                WakeConfig(wake.spellings, scoring="best"), model.vocab, "en"
-            )
+            self._build(wake_id, wake, wake.spellings, wake.rivals)
         # The clearest satellite's encodes first (priority.py).
         self._lock = PriorityLock()
         self._working: set[asyncio.Task[Any]] = set()
@@ -246,30 +278,47 @@ class CtcWake:
     def knows(self, wake_id: str) -> bool:
         return wake_id in self._placers
 
-    def edit_rivals(
-        self, wake_id: str, added: Iterable[str] = (), removed: Iterable[str] = ()
+    def edit(
+        self,
+        wake_id: str,
+        spellings: ListEdit | None = None,
+        rivals: ListEdit | None = None,
     ) -> None:
-        """The second opinion's rivals for ``wake_id`` as ``WAKE_WORDS`` has
-        them, less ``removed`` and with ``added``: the confusables a person
-        took out of the wake word or put in (``wake_edits``). A confusable
-        written in phonemes (``okay /n ˈæ b i/``) has no spelling to add."""
+        """The second opinion's words for ``wake_id`` as ``WAKE_WORDS`` has
+        them, with a person's changes (``wake_edits.WakeEdit``): how Parakeet
+        spells the wake word, and the rivals that keep a refusal. Blocking:
+        the graphs are built again when the words changed."""
         wake = self.wake_words.get(wake_id)
-        ratio = self._ratios.get(wake_id)
-        if wake is None or ratio is None or wake.threshold is None:
+        if wake is None:
             return
-        gone = {_normalized(r) for r in removed}
-        rivals = [r for r in wake.rivals if _normalized(r) not in gone]
-        # A spelling of the wake word itself is never its own rival.
-        known = {_normalized(r) for r in (*rivals, *wake.spellings)}
-        for rival in added:
-            if "/" not in rival and _normalized(rival) not in known:
-                rivals.append(" ".join(rival.lower().split()))
-                known.add(_normalized(rival))
-        if tuple(rivals) == ratio.rivals:
+        spelled = edited_spellings(wake, spellings or ListEdit())
+        self._build(wake_id, wake, spelled, edited_rivals(wake, rivals or ListEdit(), spelled))
+
+    def spellings(self, wake_id: str) -> tuple[str, ...]:
+        return self._words[wake_id][0]
+
+    def rivals(self, wake_id: str) -> tuple[str, ...]:
+        return self._words[wake_id][1]
+
+    def _build(
+        self,
+        wake_id: str,
+        wake: WakeWordCtc,
+        spellings: tuple[str, ...],
+        rivals: tuple[str, ...],
+    ) -> None:
+        if self._words.get(wake_id) == (spellings, rivals):
             return
-        edited = WakeRatio(wake.spellings[0], threshold=wake.threshold, rivals=rivals)
-        edited.train(self.model)
-        self._ratios[wake_id] = edited
+        # Built aside and then put in place: a second opinion being judged
+        # meanwhile keeps the graphs it started with.
+        if wake.threshold is not None:
+            ratio = WakeRatio(spellings[0], threshold=wake.threshold, rivals=rivals)
+            ratio.train(self.model)
+            self._ratios[wake_id] = ratio
+        self._placers[wake_id] = WakeVerifier(
+            WakeConfig(spellings, scoring="best"), self.model.vocab, "en"
+        )
+        self._words[wake_id] = (spellings, rivals)
 
     async def encode(self, stage: str, pcm: bytes) -> Encoded:
         """The encoder over ``pcm``: what the second opinion and placement

@@ -24,7 +24,7 @@ os.environ.setdefault("ORT_DISABLE_TELEMETRY", "1")
 
 from aiohttp import web
 
-from . import NAME, __version__, cpu, vad
+from . import NAME, __version__, cpu, vad, wake_edits
 from .downloads import default_models_dir, ensure_model
 from .mdns import Advertiser
 from .server import build_app
@@ -201,7 +201,11 @@ async def _run(args: argparse.Namespace) -> None:
     wake_debug = WakeDebug(
         data_dir / WAKE_DEBUG_FOLDER,
         about=about,
-        config_files=[wake_config] if wake_config is not None else [],
+        # With a person's edits to it, from the Settings page, when there
+        # are any: the recordings were checked with both.
+        config_files=(
+            [wake_config, data_dir / wake_edits.FILE] if wake_config is not None else []
+        ),
     )
     await asyncio.to_thread(wake_debug.load)
 
@@ -285,7 +289,8 @@ async def _attach_ctc(verifier: Verifier, models_dir: Path) -> None:
     except Exception:  # pylint: disable=broad-except
         _LOGGER.exception("Cannot load %s; verifying with Kaldi alone", folder)
         return
-    verifier.attach_ctc(ctc)
+    # Edited wake words' graphs are built as it is attached.
+    await asyncio.to_thread(verifier.attach_ctc, ctc)
     _LOGGER.info(
         "Second opinion and placement ready (%.1f s)", time.monotonic() - began
     )

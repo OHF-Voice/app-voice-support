@@ -54,12 +54,11 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from . import wake_edits
+from .wake_edits import WakeEdit, kaldi_edits
 from .kaldi import (
     ConfigError,
-    ListEdit,
     PreparedModel,
     WakeWordConfig,
-    WakeWordEdit,
     build_signature,
     ResidentDecoder,
     ServiceConfig,
@@ -151,14 +150,14 @@ class KaldiVerifier(Verifier):
         """Where a person's edits to the wake words (``wake_edits.FILE``) and
         the graphs built for them (``wake_edits.TRAIN_FOLDER``) are kept:
         None for none."""
-        self.edits: dict[str, WakeWordEdit] = (
+        self.edits: dict[str, WakeEdit] = (
             wake_edits.read(self.edits_dir / wake_edits.FILE) if self.edits_dir else {}
         )
         self.edit_errors: dict[str, str] = {}
         """Why a saved edit was not applied, by wake word."""
         self.config: ServiceConfig = (
-            load_config(self.config_path, self.edits, self.edit_errors)
-            if self.edits
+            load_config(self.config_path, kaldi_edits(self.edits), self.edit_errors)
+            if kaldi_edits(self.edits)
             else self.base_config
         )
         for wake_id, error in self.edit_errors.items():
@@ -343,13 +342,14 @@ class KaldiVerifier(Verifier):
         for listener in list(self._edit_listeners):
             listener()
 
-    async def apply_edit(self, wake_id: str, edit: WakeWordEdit | None) -> None:
+    async def apply_edit(self, wake_id: str, edit: WakeEdit | None) -> None:
         """Verify ``wake_id`` with ``edit`` from now on (None, or an empty
         edit: as the file has it), and keep it for the next start.
 
         The wake word's graphs are built, and a decoder started on them,
         while the current one goes on verifying; the change is made only
-        once that has worked, and only then saved. A ``ConfigError`` says
+        once that has worked, and only then saved. An edit of Parakeet's
+        words alone builds no graphs of Kaldi's. A ``ConfigError`` says
         what in the edit cannot be.
         """
         if wake_id not in self.base_config.wake_words:
@@ -366,11 +366,29 @@ class KaldiVerifier(Verifier):
                 edits[wake_id] = edit
             errors: dict[str, str] = {}
             config = await asyncio.to_thread(
-                load_config, self.config_path, edits, errors
+                load_config, self.config_path, kaldi_edits(edits), errors
             )
             if wake_id in errors:
                 raise ConfigError(errors[wake_id])
             config.train_dir = self.config.train_dir
+
+            if self._same_graphs(config):
+                self._building.add(wake_id)
+                self._edits_changed()
+                try:
+                    await asyncio.to_thread(
+                        wake_edits.write, self.edits_dir / wake_edits.FILE, edits
+                    )
+                    self.edits = edits
+                    self.edit_errors = errors
+                    await asyncio.to_thread(self._sync_ctc)
+                finally:
+                    self._building.discard(wake_id)
+                _LOGGER.info(
+                    "%s %s", wake_id, "edited" if wake_id in edits else "back as shipped"
+                )
+                self._edits_changed()
+                return
 
             self._building.add(wake_id)
             self._edits_changed()
@@ -401,7 +419,7 @@ class KaldiVerifier(Verifier):
             # What the old graphs decided is not what these would.
             self._decoded.clear()
             self._in_flight.clear()
-            self._sync_rivals()
+            await asyncio.to_thread(self._sync_ctc)
             _LOGGER.info(
                 "%s %s", wake_id, "edited" if wake_id in edits else "back as shipped"
             )
@@ -430,17 +448,24 @@ class KaldiVerifier(Verifier):
             if build.name not in keep:
                 shutil.rmtree(build, ignore_errors=True)
 
-    def _sync_rivals(self) -> None:
-        """Parakeet's rivals for every wake word, with the confusables people
-        added and without the ones they took out: otherwise the second
-        opinion could overturn a rejection by a confusable someone added,
-        and keep one by a confusable they removed."""
-        if self.ctc is None:
+    def _same_graphs(self, config: ServiceConfig) -> bool:
+        """Whether ``config`` builds every wake word's graphs as the
+        running one does."""
+        running = self.config.wake_words
+        return set(config.wake_words) == set(running) and all(
+            build_signature(wake_word) == build_signature(running[wake_id])
+            for wake_id, wake_word in config.wake_words.items()
+        )
+
+    def _sync_ctc(self, ctc: CtcWake | None = None) -> None:
+        """Parakeet's spellings and rivals for every wake word, as people
+        edited them. Blocking: a changed wake word's graphs are rebuilt."""
+        ctc = ctc or self.ctc
+        if ctc is None:
             return
         for wake_id in self.base_config.wake_words:
-            edit = self.edits.get(wake_id)
-            confusables = edit.confusables if edit is not None else ListEdit()
-            self.ctc.edit_rivals(wake_id, confusables.added, confusables.removed)
+            edit = self.edits.get(wake_id) or WakeEdit()
+            ctc.edit(wake_id, edit.spellings, edit.rivals)
 
     async def verify(
         self, request: VerifyRequest, pcm: bytes, final: bool
@@ -518,7 +543,7 @@ class KaldiVerifier(Verifier):
 
         # The window the encoder started on, unless the retry moved it.
         window_end = offset + (end - start)
-        sensitivity = self.sensitivity
+        sensitivity = self.sensitivity_for(wake_id)
         second_opinion = (
             ctc is not None
             and (not result.accepted)
@@ -641,8 +666,12 @@ class KaldiVerifier(Verifier):
         return replace(verdict, wake_word_audio_ms=round(placed * 1000))
 
     def attach_ctc(self, ctc: CtcWake) -> None:
+        """Verify with Parakeet as well from now on. Blocking: edited wake
+        words' graphs are built first, so that none is judged with words a
+        person changed; then again for an edit saved meanwhile."""
+        self._sync_ctc(ctc)
         self.ctc = ctc
-        self._sync_rivals()
+        self._sync_ctc()
 
     def describe(self) -> dict[str, Any]:
         return {
@@ -652,6 +681,7 @@ class KaldiVerifier(Verifier):
             # Parakeet arrives a while after startup, once downloaded.
             "second_opinion": self.ctc is not None,
             "sensitivity": self.sensitivity,
+            "wake_word_sensitivity": self.wake_word_sensitivity,
             "max_window_seconds": self.config.max_window_seconds,
         }
 

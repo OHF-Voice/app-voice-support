@@ -408,10 +408,17 @@ async def _clear(app: web.Application, args: dict[str, Any]) -> list[str]:
 
 
 async def _sensitivity(app: web.Application, args: dict[str, Any]) -> dict[str, Any]:
+    """The app's sensitivity; with ``wake_word``, that wake word's own, where
+    a null sensitivity gives it the app's again."""
     settings = app[SETTINGS]
     if settings is None:
         raise KeyError("this app has no settings")
-    return await settings.set_sensitivity(_str(args, "sensitivity"))
+    if args.get("wake_word") is None:
+        return await settings.set_sensitivity(_str(args, "sensitivity"))
+    sensitivity = args.get("sensitivity")
+    if sensitivity is not None and not isinstance(sensitivity, str):
+        raise TypeError("sensitivity must be a string or null")
+    return await settings.set_sensitivity(sensitivity, _str(args, "wake_word"))
 
 
 def _editor(app: web.Application) -> WakeEditor:

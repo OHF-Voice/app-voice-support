@@ -202,6 +202,20 @@ async def test_nothing_is_kept_with_debug_mode_off(tmp_path):
     assert not (tmp_path / "wake_debug" / "recordings").exists()
 
 
+async def test_a_recording_says_the_sensitivity_its_wake_word_was_checked_at(tmp_path):
+    class Sensitive(FakeVerifier):
+        def describe(self):
+            return {"name": "fake", "sensitivity": self.sensitivity}
+
+    wake_debug = await wake_debug_on(tmp_path)
+    verifier = Sensitive()
+    verifier.set_wake_word_sensitivity("okay_nabu", "fewer_misses")
+    start = RunStart(satellite_id="far", wake_word_phrase="Okay Nabu", wake_word_audio_ms=100)
+    assert wake_debug.begin(start, verifier).verifier["sensitivity"] == "fewer_misses"
+    other = RunStart(satellite_id="far", wake_word_phrase="hey jarvis", wake_word_audio_ms=100)
+    assert wake_debug.begin(other, verifier).verifier["sensitivity"] == "balanced"
+
+
 async def test_a_satellite_told_another_answered_is_kept_without_a_verdict(tmp_path):
     wake_debug = await wake_debug_on(tmp_path)
     start = RunStart(satellite_id="far", wake_word_phrase="okay nabu", wake_word_audio_ms=100)

@@ -371,12 +371,17 @@ class WakeDebug:
         if not self.enabled:
             return None
         now = datetime.now(UTC)
+        wake_word_id = verifier.wake_word_id(start.wake_word_phrase or "")
+        described = verifier.describe()
+        if wake_word_id is not None and "sensitivity" in described:
+            # The one this wake word is checked at: its own, or the app's.
+            described["sensitivity"] = verifier.sensitivity_for(wake_word_id)
         return Recording(
             id=f"{now:%Y%m%d-%H%M%S}-{now.microsecond // 1000:03d}-{secrets.token_hex(2)}",
             time=now,
             start=start,
-            verifier=verifier.describe(),
-            wake_word_id=verifier.wake_word_id(start.wake_word_phrase or ""),
+            verifier=described,
+            wake_word_id=wake_word_id,
         )
 
     def keep(self, recording: Recording, audio: Audio) -> None:
@@ -523,7 +528,10 @@ listened to it says the wake word was really there.
   satellite's detector fired to 1 s after it.
 - `metadata.json` -- `app` is the app's version and verifier settings when
   this was exported; `recordings` has one entry per WAV.
-- `wake.yaml`, when there -- the verifier's configuration.
+- `wake.yaml`, when there -- the verifier's configuration, and
+  `wake_words.json`, when there -- the changes made to its wake words on
+  the Settings page: confusables, pronunciations, and the second opinion's
+  spellings and rivals.
 
 Each recording:
 

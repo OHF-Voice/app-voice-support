@@ -132,6 +132,17 @@ export class VoiceApi {
     return this.sendCommand<SettingsState>("settings/sensitivity", { sensitivity });
   }
 
+  /** ``wakeWord``'s own sensitivity; ``null`` gives it the app's again. */
+  setWakeWordSensitivity(
+    wakeWord: string,
+    sensitivity: Sensitivity | null
+  ): Promise<SettingsState> {
+    return this.sendCommand<SettingsState>("settings/sensitivity", {
+      wake_word: wakeWord,
+      sensitivity,
+    });
+  }
+
   /** Each word of ``phrase`` and the pronunciations ``wakeWord`` would use. */
   lookUpPhrase(wakeWord: string, phrase: string): Promise<LookedUpWord[]> {
     return this.sendCommand<LookedUpWord[]>("wake_words/lookup", {

@@ -219,19 +219,35 @@ import error. `voice/kaldi/__init__.py` says what was changed.
 ### Editing a wake word
 
 The Settings page edits a wake word's confusables and the pronunciations of
-its words (`voice/wake_editor.py`). An edit is kept as what was added to and
-taken from `wake.yaml`'s lists, in `<data>/wake_words.json`, so a release
-that changes the shipped lists still applies it. Its graphs are built under
-`<data>/wake-train/<signature>`, and found there again on the next start.
+its words, and the words of Parakeet's second opinion on it: its spellings
+and its rivals (`voice/wake_editor.py`). An edit is kept as what was added
+to and taken from the shipped lists (`wake.yaml`'s, and `WAKE_WORDS` in
+`voice/ctc_wake.py`), in `<data>/wake_words.json`, so a release that
+changes the shipped lists still applies it (`wake_edits.WakeEdit`). Its
+graphs are built under `<data>/wake-train/<signature>`, and found there
+again on the next start.
 
 Saving builds the wake word's four graphs and starts a decoder on all twelve
 while the old one goes on verifying, swaps them, and stops the old one once
 its decodes are done (`KaldiVerifier.apply_edit`): about 2 s on a desktop
-PC, not yet timed on a Home Assistant Green. Parakeet's rivals follow: an
-added confusable becomes one, unless it is a spelling of the wake word or
-written in `/ipa/`, and a removed one is dropped. A saved edit that no longer
-loads, after an update, leaves that wake word as shipped and the page shows
-why.
+PC, not yet timed on a Home Assistant Green. An edit that leaves Kaldi's
+graphs as they are -- spellings and rivals alone -- skips all that; either
+way Parakeet's graphs for the wake word are rebuilt, about 10 ms on a
+desktop PC. A saved edit that no longer loads, after an update, leaves that
+wake word as shipped and the page shows why.
+
+The first spelling left is the one the second opinion scores, and every one
+places the end of the wake word; one that is also a rival is no rival. The
+page keeps the rivals in step with the confusables: one added there is
+added as a rival too, unless it is a spelling or written in `/ipa/`, and
+one taken out is taken out of the rivals. A shipped confusable put back
+puts back its rival only if it had one, since Okay Nabu's rivals leave out
+25 of its confusables on purpose. A debug export carries
+`wake_words.json` beside `wake.yaml`.
+
+Each wake word can also have a sensitivity of its own (`settings.json`'s
+`wake_words`, `Verifier.sensitivity_for`), which a recording reports as the
+one it was checked at.
 
 For this the image keeps what building graphs runs
 (`SpeechTools.graph_tools`): thirteen Kaldi programs, three of OpenFST's,

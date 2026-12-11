@@ -48,7 +48,11 @@ It applies to all your satellites at once, from the next wake word on. If
 neither direction helps, keep what your satellites hear (below) and send it
 to us.
 
-## Confusables and pronunciations
+If only one wake word is the trouble, give it a sensitivity of its own under
+**Each wake word**; the others keep the one above. The steps were measured
+on Okay Nabu, and move Hey Jarvis and Hey Mycroft by the same amounts.
+
+## Confusables, pronunciations and spellings
 
 Each wake word comes with a list of phrases it must not be taken for, its
 _confusables_ ("okay now" for Okay Nabu, "hey jaws" for Hey Jarvis), and
@@ -58,7 +62,7 @@ confusable better than the wake word, the wake word is refused.
 If one confusable keeps costing you real wake words, or something that is
 not on the list keeps waking your satellites, you can change them. Open
 **Voice Support** in the sidebar, go to **Settings**, and pick the wake word
-under **Confusables and pronunciations**:
+under **Confusables, pronunciations and spellings**:
 
 - Press × on a confusable to take it out, and the arrow to put it back.
 - Type a phrase and press **Add** to add one. If it has a word the app does
@@ -67,9 +71,24 @@ under **Confusables and pronunciations**:
 - Add or take out pronunciations of the wake word's own words the same way,
   for instance "jarvis" said without its r.
 
+Under **Second opinion** are the words the second opinion listens for, with
+Parakeet, the speech model the app downloads:
+
+- **Spellings** are how it writes the wake word ("okay naboo" as well as
+  "okay nabu"). It scores the first one, marked **scored**, and uses all of
+  them to find where the wake word ends and your command starts.
+- **Rivals** are near misses that keep a refusal standing. When the first
+  check refuses a wake word, the second opinion can accept it after all,
+  but not when a rival fits what was heard clearly better. Adding or
+  taking out a confusable does the same to the rivals; change them here
+  when they should differ.
+
+These are written in the letters a to z only, as Parakeet writes words.
+
 Nothing changes until you press **Save**. The app then rebuilds that wake
-word and goes on checking with the old one until the new one is ready.
-**Reset** puts the wake word back as it came.
+word and goes on checking with the old one until the new one is ready; a
+change to the spellings or rivals alone is in use at once. **Reset** puts
+the wake word back as it came.
 
 The lists that come with the app were tuned on recordings; your changes are
 not, so change one thing at a time and keep wake word audio (below) to see

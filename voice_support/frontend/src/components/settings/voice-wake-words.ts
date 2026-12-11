@@ -1,12 +1,14 @@
 /**
  * The wake words on the Settings page: each one's confusables (phrases it
- * must not be taken for) and the pronunciations of its words, as shipped and
- * as changed here (``wake_editor.py``).
+ * must not be taken for), the pronunciations of its words, and the words of
+ * Parakeet's second opinion on it (how it spells the wake word, and its
+ * rivals), as shipped and as changed here (``wake_editor.py``).
  *
  * Changes are a draft until saved: saving rebuilds the wake word's graphs
  * on the server, about 2 s on a desktop PC (not yet timed on a Home
  * Assistant Green), and the old ones go on verifying until the new ones
- * are in.
+ * are in. A change to Parakeet's words alone rebuilds only its graphs,
+ * about 10 ms.
  */
 import { consume } from "@lit/context";
 import { mdiClose, mdiPlus, mdiRestore } from "@mdi/js";
@@ -34,8 +36,11 @@ import {
   addToList,
   cleanEdit,
   editsEqual,
+  inUse,
   normalized,
   removeFromList,
+  setPresent,
+  spelled,
   toggleInList,
 } from "../../util/wake-word-edit.js";
 import { notifyError, notifySuccess } from "../../util/notify.js";
@@ -75,6 +80,8 @@ export class VoiceWakeWords extends LitElement {
   @state() private _pending: PendingConfusable | null = null;
   /** Word -> phonemes being typed in its "add a pronunciation" field. */
   @state() private _newPronunciation: Record<string, string> = {};
+  @state() private _spellingText = "";
+  @state() private _rivalText = "";
 
   @query("voice-confirm-dialog") private _confirm?: VoiceConfirmDialog;
 
@@ -257,6 +264,15 @@ export class VoiceWakeWords extends LitElement {
         align-items: center;
         color: var(--wa-color-text-quiet);
       }
+      h4 {
+        margin: 0;
+        font-size: var(--wa-font-size-s);
+        font-weight: var(--wa-font-weight-semibold);
+      }
+      .tag {
+        color: var(--wa-color-text-quiet);
+        font-size: var(--wa-font-size-2xs);
+      }
     `,
   ];
 
@@ -292,11 +308,21 @@ export class VoiceWakeWords extends LitElement {
     this._pending = null;
     this._confusableText = "";
     this._newPronunciation = {};
+    this._spellingText = "";
+    this._rivalText = "";
   }
 
   private _setConfusables(change: (list: ListEdit) => ListEdit): void {
     const confusables = this._draft.confusables ?? { added: [], removed: [] };
     this._draft = { ...this._draft, confusables: change(confusables) };
+  }
+
+  private _setList(
+    key: "spellings" | "rivals",
+    change: (list: ListEdit) => ListEdit
+  ): void {
+    const list = this._draft[key] ?? { added: [], removed: [] };
+    this._draft = { ...this._draft, [key]: change(list) };
   }
 
   private _setPronunciations(word: string, change: (list: ListEdit) => ListEdit): void {
@@ -364,17 +390,107 @@ export class VoiceWakeWords extends LitElement {
     if (shipped) {
       // Taken out earlier: putting it back is the same as restoring it.
       this._setConfusables((list) => removeFromList(list, "removed", text));
+      this._restoreRival(text);
       return;
     }
     this._setConfusables((list) => addToList(list, text));
+    this._followConfusable(text, true);
   }
 
   private _toggleShippedConfusable(text: string): void {
+    const restoring = (this._draft.confusables?.removed ?? []).some(
+      (t) => normalized(t) === normalized(text)
+    );
     this._setConfusables((list) => toggleInList(list, "removed", text));
+    if (restoring) this._restoreRival(text);
+    else this._followConfusable(text, false);
   }
 
   private _dropAddedConfusable(text: string): void {
     this._setConfusables((list) => removeFromList(list, "added", text));
+    this._followConfusable(text, false);
+  }
+
+  // -- The second opinion's words ---------------------------------------------
+
+  private _shipped(key: "spellings" | "rivals"): string[] {
+    const opinion = this._wakeWord?.second_opinion;
+    return (opinion?.[key] ?? []).filter((entry) => entry.shipped).map((e) => e.text);
+  }
+
+  private _inUse(key: "spellings" | "rivals"): string[] {
+    return inUse(this._shipped(key), this._draft[key]);
+  }
+
+  /** A confusable added or taken out does the same to Parakeet's rivals:
+   * otherwise its second opinion could overturn a rejection by a
+   * confusable someone added, and keep one by a confusable they took out.
+   * One written in phonemes has no spelling to be a rival. */
+  private _followConfusable(text: string, present: boolean): void {
+    const rival = spelled(text);
+    if (!this._wakeWord?.second_opinion || !rival) return;
+    if (present && this._inUse("spellings").some((s) => normalized(s) === rival)) return;
+    this._setList("rivals", (list) =>
+      setPresent(list, this._shipped("rivals"), rival, present)
+    );
+  }
+
+  /** A shipped confusable put back puts back its rival, if it had one: not
+   * every confusable is a rival (``ctc_wake.WAKE_WORDS``). */
+  private _restoreRival(text: string): void {
+    const rival = spelled(text);
+    const shipped = this._shipped("rivals");
+    if (!rival || !shipped.some((r) => normalized(r) === rival)) return;
+    this._setList("rivals", (list) => setPresent(list, shipped, rival, true));
+  }
+
+  private _addSpelling(): void {
+    const text = spelled(this._spellingText);
+    if (!text) {
+      notifyError(
+        this._localize("wake_words.not_spelled", { text: this._spellingText.trim() })
+      );
+      return;
+    }
+    if (this._inUse("rivals").some((r) => normalized(r) === text)) {
+      notifyError(this._localize("wake_words.spelling_is_rival", { text }));
+      return;
+    }
+    this._setList("spellings", (list) =>
+      setPresent(list, this._shipped("spellings"), text, true)
+    );
+    this._spellingText = "";
+  }
+
+  private _removeSpelling(text: string): void {
+    const left = this._inUse("spellings").filter(
+      (s) => normalized(s) !== normalized(text)
+    );
+    if (!left.length) {
+      notifyError(this._localize("wake_words.last_spelling"));
+      return;
+    }
+    this._setList("spellings", (list) =>
+      setPresent(list, this._shipped("spellings"), text, false)
+    );
+  }
+
+  private _addRival(): void {
+    const text = spelled(this._rivalText);
+    if (!text) {
+      notifyError(
+        this._localize("wake_words.not_spelled", { text: this._rivalText.trim() })
+      );
+      return;
+    }
+    if (this._inUse("spellings").some((s) => normalized(s) === text)) {
+      notifyError(this._localize("wake_words.rival_is_spelling", { text }));
+      return;
+    }
+    this._setList("rivals", (list) =>
+      setPresent(list, this._shipped("rivals"), text, true)
+    );
+    this._rivalText = "";
   }
 
   // -- Pronunciations -------------------------------------------------------
@@ -498,7 +614,7 @@ export class VoiceWakeWords extends LitElement {
           : nothing
       }
       ${this._renderPronunciations(wake, state, busy)}
-      ${this._renderConfusables(wake, busy)}
+      ${this._renderConfusables(wake, busy)} ${this._renderSecondOpinion(wake, busy)}
       <div class="actions">
         ${
           wake.building || this._saving
@@ -776,6 +892,147 @@ export class VoiceWakeWords extends LitElement {
             </div>`
       }
     </section>`;
+  }
+
+  private _renderSecondOpinion(wake: WakeWordView, busy: boolean) {
+    const opinion = wake.second_opinion;
+    if (!opinion) return nothing;
+    const l = this._localize;
+    const spellings = this._draft.spellings ?? { added: [], removed: [] };
+    const rivals = this._draft.rivals ?? { added: [], removed: [] };
+    const scored = this._inUse("spellings")[0];
+    const partial = new Set(
+      opinion.spellings.filter((s) => s.partial).map((s) => normalized(s.text))
+    );
+    const tags = (text: string) =>
+      html`${
+        scored && normalized(text) === normalized(scored)
+          ? html` <span class="tag">${l("wake_words.scored")}</span>`
+          : nothing
+      }${
+        partial.has(normalized(text))
+          ? html` <span class="tag">${l("wake_words.partial")}</span>`
+          : nothing
+      }`;
+    return html`<section>
+      <h3>${l("wake_words.second_opinion")}</h3>
+      <p class="hint">${l("wake_words.second_opinion_intro")}</p>
+      <h4>${l("wake_words.spellings")}</h4>
+      <p class="hint">${l("wake_words.spellings_intro")}</p>
+      ${this._renderChips(this._shipped("spellings"), spellings, busy, {
+        toggle: (text, gone) =>
+          gone
+            ? this._setList("spellings", (list) =>
+                setPresent(list, this._shipped("spellings"), text, true)
+              )
+            : this._removeSpelling(text),
+        drop: (text) => this._removeSpelling(text),
+        tags,
+        addedFirst: false,
+      })}
+      ${this._renderAdd(
+        this._spellingText,
+        (text) => (this._spellingText = text),
+        () => this._addSpelling(),
+        l("wake_words.spelling_placeholder", { phrase: wake.phrase }),
+        l("wake_words.add_spelling"),
+        busy
+      )}
+      <h4>${l("wake_words.rivals")}</h4>
+      <p class="hint">${l("wake_words.rivals_intro")}</p>
+      ${this._renderChips(this._shipped("rivals"), rivals, busy, {
+        toggle: (text) =>
+          this._setList("rivals", (list) => toggleInList(list, "removed", text)),
+        drop: (text) =>
+          this._setList("rivals", (list) => removeFromList(list, "added", text)),
+        addedFirst: true,
+      })}
+      ${this._renderAdd(
+        this._rivalText,
+        (text) => (this._rivalText = text),
+        () => this._addRival(),
+        l("wake_words.rival_placeholder", { phrase: wake.phrase }),
+        l("wake_words.add_rival"),
+        busy
+      )}
+    </section>`;
+  }
+
+  /** A list as shipped, with each entry taken out or put back, and the
+   * entries added here, which can be dropped. */
+  private _renderChips(
+    shipped: string[],
+    edit: ListEdit,
+    busy: boolean,
+    actions: {
+      toggle: (text: string, gone: boolean) => void;
+      drop: (text: string) => void;
+      tags?: (text: string) => unknown;
+      addedFirst: boolean;
+    }
+  ) {
+    const l = this._localize;
+    const removed = new Set(edit.removed.map(normalized));
+    const known = new Set(shipped.map(normalized));
+    const added = edit.added.filter((t) => !known.has(normalized(t)));
+    const shippedChips = shipped.map((text) => {
+      const gone = removed.has(normalized(text));
+      return html`<span class="chip ${gone ? "removed" : ""}"
+        ><span>${text}</span>${gone ? nothing : actions.tags?.(text)}<button
+          ?disabled=${busy}
+          title=${gone ? l("wake_words.restore") : l("wake_words.remove")}
+          aria-label=${gone ? l("wake_words.restore") : l("wake_words.remove")}
+          @click=${() => actions.toggle(text, gone)}
+        >
+          <wa-icon library="mdi" name=${gone ? "restore" : "close"}></wa-icon></button
+      ></span>`;
+    });
+    const addedChips = added.map(
+      (text) =>
+        html`<span class="chip added"
+          ><span>${text}</span>${actions.tags?.(text)}<button
+            ?disabled=${busy}
+            title=${l("wake_words.remove")}
+            aria-label=${l("wake_words.remove")}
+            @click=${() => actions.drop(text)}
+          >
+            <wa-icon library="mdi" name="close"></wa-icon></button
+        ></span>`
+    );
+    return html`<div class="chips">
+      ${actions.addedFirst ? [...addedChips, ...shippedChips] : [...shippedChips, ...addedChips]}
+    </div>`;
+  }
+
+  private _renderAdd(
+    value: string,
+    onInput: (text: string) => void,
+    onAdd: () => void,
+    placeholder: string,
+    label: string,
+    busy: boolean
+  ) {
+    return html`<div class="add">
+      <input
+        .value=${value}
+        placeholder=${placeholder}
+        aria-label=${label}
+        ?disabled=${busy}
+        @input=${(event: Event) => onInput((event.target as HTMLInputElement).value)}
+        @keydown=${(event: KeyboardEvent) => {
+          if (event.key === "Enter" && value.trim()) onAdd();
+        }}
+      />
+      <wa-button
+        appearance="outlined"
+        size="small"
+        ?disabled=${busy || !value.trim()}
+        @click=${onAdd}
+        ><wa-icon slot="start" library="mdi" name="plus"></wa-icon>${this._localize(
+          "wake_words.add"
+        )}</wa-button
+      >
+    </div>`;
   }
 }
 

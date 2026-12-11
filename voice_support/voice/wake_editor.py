@@ -1,11 +1,14 @@
 """The wake words as the page edits them (``ui/server.py``): each one's
-confusables and the pronunciations of its words, what wake.yaml ships and
-what a person changed (``wake_edits``), and the commands that change them.
+confusables and the pronunciations of its words, what wake.yaml ships, and
+the words of Parakeet's second opinion, what ``ctc_wake.WAKE_WORDS`` ships;
+what a person changed of them (``wake_edits``); and the commands that
+change them.
 
 A change is applied by the verifier (``KaldiVerifier.apply_edit``): the
 wake word's graphs are rebuilt and a decoder started on them while the old
 one goes on verifying. That takes about 2 s on a desktop PC; it has not
-been timed on a Home Assistant Green.
+been timed on a Home Assistant Green. A change to Parakeet's words alone
+rebuilds only Parakeet's graphs.
 """
 
 from __future__ import annotations
@@ -14,9 +17,12 @@ import logging
 from collections.abc import Callable
 from typing import Any
 
-from .kaldi import ConfigError, ListEdit, WakeWordEdit, normalize_text
+from .ctc_wake import WAKE_WORDS as CTC_WAKE_WORDS
+from .ctc_wake import check_spelling
+from .kaldi import ConfigError, ListEdit, normalize_text
 from .kaldi.config import tokenize_phrase
 from .kaldi.lexicon import ModelLexicon
+from .wake_edits import WakeEdit
 from .wake_kaldi import KaldiVerifier
 
 _LOGGER = logging.getLogger(__name__)
@@ -77,6 +83,21 @@ oʊ. ``tests/test_wake_edits.py`` checks each word has its phoneme.
 """
 
 
+def _listed(shipped: list[str], edit: ListEdit) -> list[dict[str, Any]]:
+    """A list as shipped, each entry marked if a person took it out, then
+    the entries they added."""
+    removed = {normalize_text(t) for t in edit.removed}
+    known = {normalize_text(t) for t in shipped}
+    return [
+        {"text": text, "shipped": True, "removed": normalize_text(text) in removed}
+        for text in shipped
+    ] + [
+        {"text": text, "shipped": False, "removed": False}
+        for text in edit.added
+        if normalize_text(text) not in known
+    ]
+
+
 class WakeEditor:
     def __init__(self, verifier: KaldiVerifier) -> None:
         self.verifier = verifier
@@ -102,18 +123,9 @@ class WakeEditor:
     def _wake_word(self, wake_id: str) -> dict[str, Any]:
         verifier = self.verifier
         base = verifier.base_config.wake_words[wake_id]
-        edit = verifier.edits.get(wake_id) or WakeWordEdit()
-        removed = {normalize_text(t) for t in edit.confusables.removed}
-        shipped = [c.text for c in base.confusables]
-        shipped_keys = {normalize_text(t) for t in shipped}
-        confusables = [
-            {"text": text, "shipped": True, "removed": normalize_text(text) in removed}
-            for text in shipped
-        ] + [
-            {"text": text, "shipped": False, "removed": False}
-            for text in edit.confusables.added
-            if normalize_text(text) not in shipped_keys
-        ]
+        whole = verifier.edits.get(wake_id) or WakeEdit()
+        edit = whole.kaldi
+        confusables = _listed([c.text for c in base.confusables], edit.confusables)
 
         # The wake phrase's words, then any other word given a pronunciation
         # (one an added confusable needed).
@@ -124,6 +136,17 @@ class WakeEditor:
             if not word.startswith("_ipa_")
         ]
         words += [w for w in edit.pronunciations if w not in words]
+        ctc = CTC_WAKE_WORDS.get(wake_id)
+        second_opinion = None
+        if ctc is not None:
+            partial = set(ctc.partial)
+            second_opinion = {
+                "spellings": [
+                    {**entry, "partial": entry["text"] in partial}
+                    for entry in _listed(list(ctc.spellings), whole.spellings)
+                ],
+                "rivals": _listed(list(ctc.rivals), whole.rivals),
+            }
         return {
             "id": wake_id,
             "phrase": base.phrase_text,
@@ -131,6 +154,8 @@ class WakeEditor:
             "building": verifier.building(wake_id),
             "error": verifier.edit_errors.get(wake_id),
             "confusables": confusables,
+            # None: no second opinion for this wake word.
+            "second_opinion": second_opinion,
             "words": [
                 {
                     "word": word,
@@ -144,7 +169,7 @@ class WakeEditor:
                 }
                 for word in dict.fromkeys(words)
             ],
-            "edit": edit.to_dict(),
+            "edit": whole.to_dict(),
         }
 
     def _pronunciations(
@@ -248,9 +273,19 @@ class WakeEditor:
     async def set(self, wake_id: str, raw_edit: Any) -> dict[str, Any]:
         """Edit ``wake_id``: the whole edit, as ``state()``'s ``edit``."""
         try:
-            edit = WakeWordEdit.from_dict(raw_edit or {}, wake_id)
+            edit = WakeEdit.from_dict(raw_edit or {}, wake_id)
         except ConfigError as err:
             raise ValueError(str(err)) from err
+        ctc = CTC_WAKE_WORDS.get(wake_id)
+        if ctc is None and not (edit.spellings.empty and edit.rivals.empty):
+            raise ValueError("this wake word has no second opinion to edit")
+        if ctc is not None:
+            # Parakeet's words as it writes them: an added one that is not is
+            # refused, rather than left out of its graphs without a word.
+            for added in (*edit.spellings.added, *edit.rivals.added):
+                check_spelling(added)
+            if not edit.spellings.apply(list(ctc.spellings)):
+                raise ValueError("the wake word needs at least one spelling")
         try:
             await self.verifier.apply_edit(wake_id, edit)
         except ConfigError as err:

@@ -53,16 +53,27 @@ export interface WakeDebugState {
 /** How readily a close call is let through (``verify.SENSITIVITIES``). */
 export type Sensitivity = "fewer_false_wakes" | "balanced" | "fewer_misses";
 
+/** A wake word and the sensitivity it was given of its own. */
+export interface WakeWordSensitivity {
+  id: string;
+  phrase: string;
+  /** ``null``: the app's. */
+  sensitivity: Sensitivity | null;
+}
+
 export interface SettingsState {
+  /** The app's: every wake word's but one given its own. */
   sensitivity: Sensitivity;
   /** In order, from fewest false wakes to fewest misses. */
   sensitivities: Sensitivity[];
   /** False when the app has no wake words to verify, so nothing to tune. */
   adjustable: boolean;
+  wake_words: WakeWordSensitivity[];
 }
 
 // ----------------------------------------------------------------------
-// Wake words: confusables and pronunciations (``wake_editor.py``)
+// Wake words: confusables, pronunciations, and the second opinion's words
+// (``wake_editor.py``)
 
 /** Changes to one list wake.yaml gives: entries taken out (by their text)
  * and entries added after the rest. */
@@ -76,6 +87,10 @@ export interface WakeWordEdit {
   confusables?: ListEdit;
   /** By word. */
   pronunciations?: Record<string, ListEdit>;
+  /** How Parakeet spells the wake word. */
+  spellings?: ListEdit;
+  /** Parakeet's rivals for it. */
+  rivals?: ListEdit;
 }
 
 export interface ConfusableView {
@@ -84,6 +99,20 @@ export interface ConfusableView {
   shipped: boolean;
   /** Shipped, and taken out. */
   removed: boolean;
+}
+
+/** How Parakeet spells a wake word: the first one in use is the one its
+ * second opinion scores; all of them place where the wake word ends. */
+export interface SpellingView extends ConfusableView {
+  /** May be only the start of the wake word ("okay now" of "okay nabu"). */
+  partial: boolean;
+}
+
+/** The words of Parakeet's second opinion on a wake word. */
+export interface SecondOpinionView {
+  spellings: SpellingView[];
+  /** Near misses that keep a refusal the score alone would overturn. */
+  rivals: ConfusableView[];
 }
 
 export interface PronunciationView {
@@ -112,6 +141,8 @@ export interface WakeWordView {
   error: string | null;
   confusables: ConfusableView[];
   words: WordView[];
+  /** ``null``: Parakeet gives no second opinion on it. */
+  second_opinion: SecondOpinionView | null;
   edit: WakeWordEdit;
 }
 
