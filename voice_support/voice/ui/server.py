@@ -26,12 +26,15 @@ import json
 import logging
 from collections.abc import Awaitable, Callable
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from aiohttp import WSMsgType, web
 
 from ..settings import Settings
 from ..wake_debug import WakeDebug, WakeDebugError
+
+if TYPE_CHECKING:
+    from ..wake_editor import WakeEditor
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -48,6 +51,7 @@ ARCHIVE_CHUNK_BYTES = 256 * 1024
 
 WAKE_DEBUG: web.AppKey[WakeDebug] = web.AppKey("wake_debug", WakeDebug)
 SETTINGS: web.AppKey[Settings | None] = web.AppKey("settings")
+WAKE_EDITOR: web.AppKey[WakeEditor | None] = web.AppKey("wake_editor")
 FRONTEND: web.AppKey[Path | None] = web.AppKey("frontend")
 VERSION: web.AppKey[str] = web.AppKey("version", str)
 
@@ -60,13 +64,16 @@ def build_ui_app(
     version: str,
     trusted_proxy: str | None = None,
     settings: Settings | None = None,
+    wake_editor: WakeEditor | None = None,
 ) -> web.Application:
     """The page's application. With ``trusted_proxy``, only it is let in.
-    Without ``settings``, the page has none to show."""
+    Without ``settings``, the page has none to show; without
+    ``wake_editor``, no wake words to edit."""
     middlewares = [] if trusted_proxy is None else [_only_from(trusted_proxy)]
     app = web.Application(middlewares=middlewares)
     app[WAKE_DEBUG] = wake_debug
     app[SETTINGS] = settings
+    app[WAKE_EDITOR] = wake_editor
     app[FRONTEND] = frontend_dir
     app[VERSION] = version
     app.add_routes(
@@ -270,7 +277,9 @@ async def _websocket(request: web.Request) -> web.WebSocketResponse:
             if name == "subscribe":
                 if unsubscribe is not None:
                     unsubscribe()
-                unsubscribe = _subscribe(app[WAKE_DEBUG], app[SETTINGS], outbox, message_id)
+                unsubscribe = _subscribe(
+                    app[WAKE_DEBUG], app[SETTINGS], outbox, message_id, app[WAKE_EDITOR]
+                )
                 continue
 
             handler = COMMANDS.get(name)
@@ -295,6 +304,7 @@ def _subscribe(
     settings: Settings | None,
     outbox: asyncio.Queue[dict[str, Any]],
     message_id: str,
+    wake_editor: WakeEditor | None = None,
 ) -> Callable[[], None]:
     def pusher(prefix: str) -> Callable[[str, Any], None]:
         def push(event: str, data: Any) -> None:
@@ -313,6 +323,10 @@ def _subscribe(
         push_settings = pusher("settings")
         push_settings("state", settings.state())
         unsubscribes.append(settings.subscribe(push_settings))
+    if wake_editor is not None:
+        push_wake_words = pusher("wake_words")
+        push_wake_words("state", wake_editor.state())
+        unsubscribes.append(wake_editor.subscribe(push_wake_words))
 
     def unsubscribe() -> None:
         for each in unsubscribes:
@@ -400,6 +414,38 @@ async def _sensitivity(app: web.Application, args: dict[str, Any]) -> dict[str, 
     return await settings.set_sensitivity(_str(args, "sensitivity"))
 
 
+def _editor(app: web.Application) -> WakeEditor:
+    editor = app[WAKE_EDITOR]
+    if editor is None:
+        raise KeyError("this app cannot edit its wake words")
+    return editor
+
+
+async def _lookup(app: web.Application, args: dict[str, Any]) -> list[dict[str, Any]]:
+    editor = _editor(app)
+    return await asyncio.to_thread(
+        editor.lookup, _str(args, "wake_word"), _str(args, "phrase")
+    )
+
+
+async def _check_phonemes(app: web.Application, args: dict[str, Any]) -> str:
+    editor = _editor(app)
+    return await asyncio.to_thread(
+        editor.check_phonemes, _str(args, "wake_word"), _str(args, "phonemes")
+    )
+
+
+async def _set_wake_word(app: web.Application, args: dict[str, Any]) -> dict[str, Any]:
+    edit = args.get("edit") or {}
+    if not isinstance(edit, dict):
+        raise TypeError("edit must be an object")
+    return await _editor(app).set(_str(args, "wake_word"), edit)
+
+
+async def _reset_wake_word(app: web.Application, args: dict[str, Any]) -> dict[str, Any]:
+    return await _editor(app).reset(_str(args, "wake_word"))
+
+
 COMMANDS: dict[str, Handler] = {
     "ping": _ping,
     "wake_debug/enable": _enable,
@@ -407,4 +453,8 @@ COMMANDS: dict[str, Handler] = {
     "wake_debug/delete": _delete,
     "wake_debug/clear": _clear,
     "settings/sensitivity": _sensitivity,
+    "wake_words/lookup": _lookup,
+    "wake_words/check_phonemes": _check_phonemes,
+    "wake_words/set": _set_wake_word,
+    "wake_words/reset": _reset_wake_word,
 }

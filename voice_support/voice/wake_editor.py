@@ -1,0 +1,198 @@
+"""The wake words as the page edits them (``ui/server.py``): each one's
+confusables and the pronunciations of its words, what wake.yaml ships and
+what a person changed (``wake_edits``), and the commands that change them.
+
+A change is applied by the verifier (``KaldiVerifier.apply_edit``): the
+wake word's graphs are rebuilt and a decoder started on them while the old
+one goes on verifying, which takes a few seconds on a Home Assistant Green.
+"""
+
+from __future__ import annotations
+
+import logging
+from collections.abc import Callable
+from typing import Any
+
+from .kaldi import ConfigError, ListEdit, WakeWordEdit, normalize_text
+from .kaldi.config import tokenize_phrase
+from .kaldi.lexicon import LexiconError, ModelLexicon
+from .wake_kaldi import KaldiVerifier
+
+_LOGGER = logging.getLogger(__name__)
+
+Listener = Callable[[str, Any], None]
+
+
+class WakeEditor:
+    def __init__(self, verifier: KaldiVerifier) -> None:
+        self.verifier = verifier
+        self._listeners: list[Listener] = []
+        self._lexicons: dict[str, ModelLexicon] = {}
+        verifier.subscribe_edits(self._changed)
+
+    # -- What the page shows ----------------------------------------------
+
+    def state(self) -> dict[str, Any]:
+        verifier = self.verifier
+        return {
+            "editable": verifier.editable,
+            "phonemes": self._phonemes(),
+            "wake_words": [
+                self._wake_word(wake_id)
+                for wake_id in verifier.base_config.wake_words
+                if wake_id in {w.id for w in verifier.wake_words}
+            ],
+        }
+
+    def _wake_word(self, wake_id: str) -> dict[str, Any]:
+        verifier = self.verifier
+        base = verifier.base_config.wake_words[wake_id]
+        edit = verifier.edits.get(wake_id) or WakeWordEdit()
+        removed = {normalize_text(t) for t in edit.confusables.removed}
+        shipped = [c.text for c in base.confusables]
+        shipped_keys = {normalize_text(t) for t in shipped}
+        confusables = [
+            {"text": text, "shipped": True, "removed": normalize_text(text) in removed}
+            for text in shipped
+        ] + [
+            {"text": text, "shipped": False, "removed": False}
+            for text in edit.confusables.added
+            if normalize_text(text) not in shipped_keys
+        ]
+
+        # The wake phrase's words, then any other word given a pronunciation
+        # (one an added confusable needed).
+        words = [
+            word
+            for phrase in base.phrases
+            for word in phrase.words
+            if not word.startswith("_ipa_")
+        ]
+        words += [w for w in edit.pronunciations if w not in words]
+        return {
+            "id": wake_id,
+            "phrase": base.phrase_text,
+            "edited": wake_id in verifier.edits,
+            "building": verifier.building(wake_id),
+            "error": verifier.edit_errors.get(wake_id),
+            "confusables": confusables,
+            "words": [
+                {
+                    "word": word,
+                    "in_phrase": any(word in p.words for p in base.phrases),
+                    "pronunciations": self._pronunciations(
+                        base.model,
+                        base.lexicon.get(word),
+                        word,
+                        edit.pronunciations.get(word) or ListEdit(),
+                    ),
+                }
+                for word in dict.fromkeys(words)
+            ],
+            "edit": edit.to_dict(),
+        }
+
+    def _pronunciations(
+        self, model_id: str, base: tuple[str, ...] | None, word: str, edit: ListEdit
+    ) -> list[dict[str, Any]]:
+        if base is None:
+            base = tuple(self._lexicon(model_id).pronunciations(word))
+        removed = {normalize_text(p) for p in edit.removed}
+        known = {normalize_text(p) for p in base}
+        return [
+            {"phonemes": p, "shipped": True, "removed": normalize_text(p) in removed}
+            for p in base
+        ] + [
+            {"phonemes": p, "shipped": False, "removed": False}
+            for p in edit.added
+            if normalize_text(p) not in known
+        ]
+
+    def _phonemes(self) -> list[str]:
+        """The phonemes a pronunciation may use, in the model's order."""
+        models = self.verifier.base_config.models
+        if not models:
+            return []
+        lexicon = self._lexicon(next(iter(models)))
+        lines = (lexicon.phones_dir / "nonsilence_phones.txt").read_text(encoding="utf-8")
+        return [p for line in lines.splitlines() for p in line.split()]
+
+    def _lexicon(self, model_id: str) -> ModelLexicon:
+        lexicon = self._lexicons.get(model_id)
+        if lexicon is None:
+            lexicon = ModelLexicon(self.verifier.base_config.models[model_id].directory)
+            self._lexicons[model_id] = lexicon
+        return lexicon
+
+    # -- Commands ------------------------------------------------------------
+
+    def lookup(self, wake_id: str, phrase: str) -> list[dict[str, Any]]:
+        """Each word of ``phrase`` and how the wake word would say it: its
+        pronunciations as edited, or the lexicon's; none for a word that
+        needs one given."""
+        base = self.verifier.base_config.wake_words.get(wake_id)
+        if base is None:
+            raise KeyError(wake_id)
+        config = self.verifier.config.wake_words.get(wake_id, base)
+        out = []
+        for word, inline in tokenize_phrase(phrase):
+            if inline is not None:
+                out.append({"word": f"/{inline}/", "pronunciations": [inline]})
+                continue
+            prons = config.lexicon.get(word) or tuple(
+                self._lexicon(base.model).pronunciations(word)
+            )
+            out.append({"word": word, "pronunciations": list(prons)})
+        return out
+
+    def check_phonemes(self, wake_id: str, phonemes: str) -> str:
+        """``phonemes`` as a pronunciation, or ValueError naming the ones the
+        model does not have."""
+        base = self.verifier.base_config.wake_words.get(wake_id)
+        if base is None:
+            raise KeyError(wake_id)
+        try:
+            return " ".join(self._lexicon(base.model).validate_pronunciation("", phonemes))
+        except LexiconError as err:
+            raise ValueError(str(err)) from err
+
+    async def set(self, wake_id: str, raw_edit: Any) -> dict[str, Any]:
+        """Edit ``wake_id``: the whole edit, as ``state()``'s ``edit``."""
+        try:
+            edit = WakeWordEdit.from_dict(raw_edit or {}, wake_id)
+        except ConfigError as err:
+            raise ValueError(str(err)) from err
+        try:
+            await self.verifier.apply_edit(wake_id, edit)
+        except ConfigError as err:
+            raise ValueError(str(err)) from err
+        return self.state()
+
+    async def reset(self, wake_id: str) -> dict[str, Any]:
+        await self.verifier.apply_edit(wake_id, None)
+        return self.state()
+
+    # -- Listeners -----------------------------------------------------------
+
+    def subscribe(self, listener: Listener) -> Callable[[], None]:
+        """Call ``listener("state", state)`` on every change."""
+        self._listeners.append(listener)
+
+        def unsubscribe() -> None:
+            if listener in self._listeners:
+                self._listeners.remove(listener)
+
+        return unsubscribe
+
+    def _changed(self) -> None:
+        if not self._listeners:
+            return
+        state = self.state()
+        for listener in list(self._listeners):
+            listener("state", state)
+
+    def close(self) -> None:
+        for lexicon in self._lexicons.values():
+            lexicon.close()
+        self._lexicons.clear()
+

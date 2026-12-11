@@ -30,7 +30,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -191,6 +191,10 @@ def _released[T](function: Callable[..., T], *args: Any) -> T:
         release_memory()
 
 
+def _normalized(phrase: str) -> str:
+    return " ".join(phrase.split()).casefold()
+
+
 def to_float(pcm: bytes) -> np.ndarray:
     return np.frombuffer(pcm, dtype=np.int16).astype(np.float32) / 32768.0
 
@@ -241,6 +245,31 @@ class CtcWake:
 
     def knows(self, wake_id: str) -> bool:
         return wake_id in self._placers
+
+    def edit_rivals(
+        self, wake_id: str, added: Iterable[str] = (), removed: Iterable[str] = ()
+    ) -> None:
+        """The second opinion's rivals for ``wake_id`` as ``WAKE_WORDS`` has
+        them, less ``removed`` and with ``added``: the confusables a person
+        took out of the wake word or put in (``wake_edits``). A confusable
+        written in phonemes (``okay /n ˈæ b i/``) has no spelling to add."""
+        wake = self.wake_words.get(wake_id)
+        ratio = self._ratios.get(wake_id)
+        if wake is None or ratio is None or wake.threshold is None:
+            return
+        gone = {_normalized(r) for r in removed}
+        rivals = [r for r in wake.rivals if _normalized(r) not in gone]
+        # A spelling of the wake word itself is never its own rival.
+        known = {_normalized(r) for r in (*rivals, *wake.spellings)}
+        for rival in added:
+            if "/" not in rival and _normalized(rival) not in known:
+                rivals.append(" ".join(rival.lower().split()))
+                known.add(_normalized(rival))
+        if tuple(rivals) == ratio.rivals:
+            return
+        edited = WakeRatio(wake.spellings[0], threshold=wake.threshold, rivals=rivals)
+        edited.train(self.model)
+        self._ratios[wake_id] = edited
 
     async def encode(self, stage: str, pcm: bytes) -> Encoded:
         """The encoder over ``pcm``: what the second opinion and placement

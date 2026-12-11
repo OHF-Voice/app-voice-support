@@ -187,6 +187,7 @@ def load_verifier(
     config_path: Path | None,
     train_dir: Path | None = None,
     split: str = SPLIT_PLACED,
+    edits_dir: Path | None = None,
 ) -> Verifier:
     """The verifier this install can run.
 
@@ -206,7 +207,9 @@ def load_verifier(
         return NoVerifier()
 
     try:
-        return KaldiVerifier(config_path, train_dir=train_dir, split=split)
+        return KaldiVerifier(
+            config_path, train_dir=train_dir, split=split, edits_dir=edits_dir
+        )
     except Exception:  # pylint: disable=broad-except
         _LOGGER.exception("Cannot load %s: nothing will be verified", config_path)
         return NoVerifier()
