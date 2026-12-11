@@ -115,11 +115,21 @@ export interface WakeWordView {
   edit: WakeWordEdit;
 }
 
+/** One sound a pronunciation may use, and how it is said in a word. */
+export interface PhonemeView {
+  /** The sound and its stressed forms, e.g. ``["ɑ", "ˈɑ", "ˌɑ"]``. */
+  symbols: string[];
+  /** A common word with the sound, when there is one. */
+  example: string | null;
+  /** How the model's lexicon says ``example``, e.g. ``h ˈɑ t``. */
+  pronunciation: string | null;
+}
+
 export interface WakeWordsState {
   /** False when this install cannot build graphs, or keep edits. */
   editable: boolean;
-  /** Every phoneme a pronunciation may use, in the model's order. */
-  phonemes: string[];
+  /** Every sound a pronunciation may use, in the model's order. */
+  phonemes: PhonemeView[];
   wake_words: WakeWordView[];
 }
 

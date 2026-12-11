@@ -206,16 +206,41 @@ export class VoiceWakeWords extends LitElement {
         color: var(--wa-color-text-quiet);
         font-size: var(--wa-font-size-s);
       }
-      details .chips {
-        margin-top: var(--wa-space-xs);
+      details .hint {
+        margin: var(--wa-space-xs) 0;
       }
-      .phoneme {
-        font-family: var(--wa-font-family-code);
-        padding: var(--wa-space-3xs) var(--wa-space-xs);
-        border: var(--wa-border-width-s) solid var(--wa-color-surface-border);
-        border-radius: var(--wa-border-radius-s);
-        background: var(--wa-color-surface-default);
+      .sounds {
+        display: grid;
+        grid-template-columns: repeat(auto-fill, minmax(13em, 1fr));
+        gap: var(--wa-space-3xs) var(--wa-space-m);
+        margin: 0;
+        padding: 0;
+        list-style: none;
         font-size: var(--wa-font-size-s);
+      }
+      .sounds li {
+        display: grid;
+        grid-template-columns: 2.5em 5em 1fr;
+        align-items: baseline;
+        gap: var(--wa-space-2xs);
+      }
+      .sound {
+        font-family: var(--wa-font-family-code);
+        font-weight: var(--wa-font-weight-semibold);
+      }
+      .mark {
+        font-family: var(--wa-font-family-code);
+        font-size: var(--wa-font-size-xl);
+        font-weight: var(--wa-font-weight-bold);
+        line-height: 0;
+        color: var(--wa-color-text-normal);
+      }
+      .said {
+        font-family: var(--wa-font-family-code);
+        color: var(--wa-color-text-quiet);
+      }
+      .said strong {
+        color: var(--wa-color-text-normal);
       }
       .actions {
         display: flex;
@@ -617,11 +642,31 @@ export class VoiceWakeWords extends LitElement {
 
   private _renderPhonemeList(state: WakeWordsState) {
     if (!state.phonemes.length) return nothing;
+    const l = this._localize;
     return html`<details>
-      <summary>${this._localize("wake_words.phoneme_list")}</summary>
-      <div class="chips">
-        ${state.phonemes.map((p) => html`<span class="phoneme">${p}</span>`)}
-      </div>
+      <summary>${l("wake_words.phoneme_list")}</summary>
+      <p class="hint">${l("wake_words.sounds_hint")}</p>
+      <p class="hint">
+        <span class="mark">ˈ</span> ${l("wake_words.stress_primary")}
+        <span class="mark">ˌ</span> ${l("wake_words.stress_secondary")}
+      </p>
+      <ul class="sounds">
+        ${state.phonemes.map((p) => {
+          const symbols = new Set(p.symbols);
+          return html`<li>
+            <span class="sound">${p.symbols[0]}</span>
+            <span>${p.example ?? ""}</span>
+            <span class="said"
+              >${(p.pronunciation ?? "").split(" ").map((phoneme, i) => {
+                const space = i ? " " : "";
+                return symbols.has(phoneme)
+                  ? html`${space}<strong>${phoneme}</strong>`
+                  : `${space}${phoneme}`;
+              })}</span
+            >
+          </li>`;
+        })}
+      </ul>
     </details>`;
   }
 

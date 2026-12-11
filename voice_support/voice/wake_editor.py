@@ -23,12 +23,66 @@ _LOGGER = logging.getLogger(__name__)
 
 Listener = Callable[[str, Any], None]
 
+EXAMPLE_WORDS: dict[str, dict[str, str]] = {
+    "en_US-rhasspy": {
+        # Vowels, as the line of nonsilence_phones.txt starts.
+        "ɑ": "hot",
+        "æ": "cat",
+        "ɛ": "bed",
+        "i": "see",
+        "ɪ": "sit",
+        "ɔ": "law",
+        "ʊ": "book",
+        "ʌ": "cup",
+        "u": "food",
+        "ə": "about",
+        "ɚ": "her",
+        "eɪ": "day",
+        "aɪ": "my",
+        "oʊ": "go",
+        "ɔɪ": "boy",
+        "aʊ": "how",
+        # Consonants.
+        "p": "pen",
+        "b": "big",
+        "t": "top",
+        "d": "dog",
+        "k": "key",
+        "ɡ": "go",
+        "t͡ʃ": "chair",
+        "d͡ʒ": "jump",
+        "f": "fish",
+        "v": "very",
+        "θ": "thin",
+        "ð": "this",
+        "s": "sun",
+        "z": "zoo",
+        "ʃ": "she",
+        "ʒ": "measure",
+        "h": "hat",
+        "l": "let",
+        "m": "man",
+        "n": "no",
+        "ŋ": "sing",
+        "ɹ": "red",
+        "w": "we",
+        "j": "yes",
+    },
+}
+"""A common word for each of a model's phonemes, by the first symbol on its
+line of ``nonsilence_phones.txt``, for the page to show how it sounds; its
+pronunciation comes from the model's lexicon. Chosen by hand: the model's
+own ``phoneme_examples.txt`` gives words like "real" for ɑ and "euro" for
+oʊ. ``tests/test_wake_edits.py`` checks each word has its phoneme.
+"""
+
 
 class WakeEditor:
     def __init__(self, verifier: KaldiVerifier) -> None:
         self.verifier = verifier
         self._listeners: list[Listener] = []
         self._lexicons: dict[str, ModelLexicon] = {}
+        self._phoneme_list: list[dict[str, Any]] | None = None
         verifier.subscribe_edits(self._changed)
 
     # -- What the page shows ----------------------------------------------
@@ -109,14 +163,41 @@ class WakeEditor:
             if normalize_text(p) not in known
         ]
 
-    def _phonemes(self) -> list[str]:
-        """The phonemes a pronunciation may use, in the model's order."""
-        models = self.verifier.base_config.models
-        if not models:
-            return []
-        lexicon = self._lexicon(next(iter(models)))
-        lines = (lexicon.phones_dir / "nonsilence_phones.txt").read_text(encoding="utf-8")
-        return [p for line in lines.splitlines() for p in line.split()]
+    def _phonemes(self) -> list[dict[str, Any]]:
+        """The phonemes a pronunciation may use, in the model's order: each
+        line of ``nonsilence_phones.txt`` (a sound and its stressed forms)
+        with an example word and how the lexicon says it, when there is one."""
+        if self._phoneme_list is None:
+            models = self.verifier.base_config.models
+            if not models:
+                return []
+            lexicon = self._lexicon(next(iter(models)))
+            examples = EXAMPLE_WORDS.get(lexicon.model_data_dir.name, {})
+            lines = (lexicon.phones_dir / "nonsilence_phones.txt").read_text(encoding="utf-8")
+            phonemes = []
+            for line in lines.splitlines():
+                symbols = line.split()
+                if not symbols:
+                    continue
+                word = examples.get(symbols[0])
+                # The pronunciation that has the sound, of the word's.
+                pronunciation = next(
+                    (
+                        p
+                        for p in (lexicon.pronunciations(word) if word else [])
+                        if set(p.split()) & set(symbols)
+                    ),
+                    None,
+                )
+                phonemes.append(
+                    {
+                        "symbols": symbols,
+                        "example": word if pronunciation else None,
+                        "pronunciation": pronunciation,
+                    }
+                )
+            self._phoneme_list = phonemes
+        return self._phoneme_list
 
     def _lexicon(self, model_id: str) -> ModelLexicon:
         lexicon = self._lexicons.get(model_id)

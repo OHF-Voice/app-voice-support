@@ -62,8 +62,8 @@ under **Confusables and pronunciations**:
 
 - Press × on a confusable to take it out, and the arrow to put it back.
 - Type a phrase and press **Add** to add one. If it has a word the app does
-  not know, it asks how that word is said, as phonemes; **Phonemes you can
-  use** lists them.
+  not know, it asks how that word is said, as phonemes. **Phonemes you can
+  use** lists them, each with a common word it is in ("ɑ" as in "hot").
 - Add or take out pronunciations of the wake word's own words the same way,
   for instance "jarvis" said without its r.
 

@@ -201,6 +201,57 @@ def test_the_page_checks_phonemes_without_naming_paths(config_path):
         editor.close()
 
 
+def _editor_for(models):
+    from types import SimpleNamespace
+
+    from voice.wake_editor import WakeEditor
+
+    config = SimpleNamespace(
+        models={name: SimpleNamespace(directory=path) for name, path in models.items()},
+        wake_words={},
+    )
+    verifier = SimpleNamespace(
+        base_config=config,
+        editable=True,
+        wake_words=[],
+        subscribe_edits=lambda listener: None,
+    )
+    return WakeEditor(verifier)
+
+
+def test_the_page_lists_phonemes_with_an_example_word(config_path, monkeypatch):
+    from voice import wake_editor
+
+    # The fixture's model has a phoneme to a line; "gnu" is not in its lexicon.
+    monkeypatch.setitem(wake_editor.EXAMPLE_WORDS, "model", {"n": "now", "b": "gnu"})
+    editor = _editor_for({"m": config_path.parent / "model"})
+    try:
+        phonemes = {p["symbols"][0]: p for p in editor.state()["phonemes"]}
+    finally:
+        editor.close()
+    assert list(phonemes) == list(PHONES)
+    assert phonemes["n"] == {"symbols": ["n"], "example": "now", "pronunciation": "n ˈaʊ"}
+    assert phonemes["b"]["example"] is None
+    assert phonemes["k"]["example"] is None
+
+
+MODEL = ROOT / "local" / "wake-kaldi-models" / "en_US-rhasspy"
+
+
+@pytest.mark.skipif(not MODEL.is_dir(), reason="needs the staged model")
+def test_every_phoneme_of_the_shipped_model_has_an_example_word():
+    editor = _editor_for({"en_US-rhasspy": MODEL})
+    try:
+        phonemes = editor.state()["phonemes"]
+    finally:
+        editor.close()
+    assert len(phonemes) == 40
+    missing = [p["symbols"][0] for p in phonemes if not p["pronunciation"]]
+    assert not missing, f"no example word in the lexicon with {missing}"
+    hot = next(p for p in phonemes if p["symbols"][0] == "ɑ")
+    assert (hot["example"], hot["pronunciation"]) == ("hot", "h ˈɑ t")
+
+
 # -- Parakeet's rivals ------------------------------------------------------------
 
 
