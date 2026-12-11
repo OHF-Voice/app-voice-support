@@ -50,6 +50,17 @@ export interface WakeDebugState {
   bytes: number;
 }
 
+/** How readily a close call is let through (``verify.SENSITIVITIES``). */
+export type Sensitivity = "fewer_false_wakes" | "balanced" | "fewer_misses";
+
+export interface SettingsState {
+  sensitivity: Sensitivity;
+  /** In order, from fewest false wakes to fewest misses. */
+  sensitivities: Sensitivity[];
+  /** False when the app has no wake words to verify, so nothing to tune. */
+  adjustable: boolean;
+}
+
 /** What a person says a recording holds; null until someone has listened. */
 export type Tag = "wake_word" | "not_wake_word";
 

@@ -29,6 +29,16 @@ _LOGGER = logging.getLogger(__name__)
 UNKNOWN_WAKE_WORD = "unknown_wake_word"
 """Why a wake word was accepted unchecked: this app has no verifier for it."""
 
+FEWER_FALSE_WAKES = "fewer_false_wakes"
+BALANCED = "balanced"
+FEWER_MISSES = "fewer_misses"
+SENSITIVITIES = (FEWER_FALSE_WAKES, BALANCED, FEWER_MISSES)
+"""How readily a wake word is let through where Kaldi and Parakeet's second
+opinion are near their thresholds, chosen on the app's page
+(``settings.py``). A household that mostly hears false wakes and one that
+mostly goes unanswered want the same thresholds moved in opposite
+directions; what each step moves is ``ctc_wake.SENSITIVITY_SHIFTS``."""
+
 
 @dataclass(frozen=True)
 class VerifyRequest:
@@ -73,6 +83,14 @@ class MoreAudio:
 
 class Verifier(ABC):
     """A second opinion on a wake word detection."""
+
+    sensitivity: str = BALANCED
+    """One of ``SENSITIVITIES``, for a verifier that has thresholds to move."""
+
+    def set_sensitivity(self, sensitivity: str) -> None:
+        if sensitivity not in SENSITIVITIES:
+            raise ValueError(f"sensitivity must be one of {', '.join(SENSITIVITIES)}")
+        self.sensitivity = sensitivity
 
     @property
     @abstractmethod

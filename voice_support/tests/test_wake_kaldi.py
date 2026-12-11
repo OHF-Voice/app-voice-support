@@ -4,9 +4,10 @@ What the four decodes mean is the vendored code's business and is tested
 where it came from. What is tested here is what this app does with them:
 when the alignment puts the end of the wake phrase against the end of the
 window, the detector fired before the speaker finished, and the window has
-to slide rather than the phrase be judged truncated; a `prefix` or `last`
-refusal goes to the CTC head for a second opinion; and an accepted wake word
-says where speech-to-text should start.
+to slide rather than the phrase be judged truncated; a refusal the wake word
+lets the CTC head overturn goes to it for a second opinion, and for a wake
+word it can veto, so does an acceptance; and an accepted wake word says where
+speech-to-text should start.
 
 The decodes and the CTC head are scripted, so this runs without the 255 MB
 of Kaldi binaries and model data that staging brings in, or the CTC model.
@@ -23,6 +24,8 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from voice.protocol import ms_to_bytes  # noqa: E402
 from voice.verify import (  # noqa: E402
+    BALANCED,
+    FEWER_MISSES,
     SPLIT_KALDI,
     SPLIT_NONE,
     SPLIT_PLACED,
@@ -32,12 +35,14 @@ from voice.verify import (  # noqa: E402
 )
 from voice.wake_kaldi import (  # noqa: E402
     OPINION,
+    OVERTURNED_BEFORE_DETECTION,
     PLACEMENT,
     RATIO_WINDOW_MS,
     TAIL_MS,
+    VETOED,
     KaldiVerifier,
 )
-from voice.wake_ratio import RatioVerdict  # noqa: E402
+from voice.wake_ratio import OVERRIDABLE, RatioVerdict  # noqa: E402
 
 PREROLL_MS = 1000
 PREROLL = ms_to_bytes(PREROLL_MS)
@@ -46,13 +51,20 @@ REQUEST = VerifyRequest(wake_word_phrase="okay nabu", wake_word_audio_ms=PREROLL
 
 
 def result(
-    accepted, split=None, rejected_by=None, error=None, wake_start=None, confusable_words=""
+    accepted,
+    split=None,
+    rejected_by=None,
+    error=None,
+    wake_start=None,
+    confusable_words="",
+    confusable_margin=None,
 ):
     """One of the library's verdicts, as far as this module reads it."""
     return SimpleNamespace(
         accepted=accepted,
         rejected_by=rejected_by,
         confusable_words=confusable_words,
+        confusable_margin=confusable_margin,
         split=split,
         split_ms=None if split is None else int(split * 1000),
         wake_start=wake_start,
@@ -289,26 +301,40 @@ async def test_a_cancelled_run_still_finishes_its_decode():
 
 
 class Ctc:
-    """The CTC head, scripted: the encoder, a second opinion and a placement.
-    An encoding stands for the audio it was given: its length."""
+    """The CTC head, scripted: the encoder, a second opinion, a veto and a
+    placement. An encoding stands for the audio it was given: its length.
+    ``vetoed`` None is a wake word it has no veto for."""
 
-    def __init__(self, overturned=False, placed=0.9):
+    def __init__(self, overturned=False, placed=0.9, overrides=OVERRIDABLE, vetoed=None):
         self.overturned = overturned
         self.placed = placed
+        self._overrides = frozenset(overrides)
+        self.vetoed = vetoed
         self.encoded = []
         self.judged = []
+        self.vetoes_asked = []
         self.places = []
 
     def knows(self, wake_id):
         return wake_id == "okay_nabu"
 
+    def overrides(self, wake_id):
+        return self._overrides
+
+    def vetoes(self, wake_id):
+        return self.vetoed is not None
+
     async def encode(self, stage, pcm):
         self.encoded.append((stage, len(pcm)))
         return len(pcm)
 
-    async def second_opinion(self, wake_id, rejected_by, encoded):
-        self.judged.append((rejected_by, encoded))
+    async def second_opinion(self, wake_id, rejected_by, encoded, sensitivity=BALANCED):
+        self.judged.append((rejected_by, encoded, sensitivity))
         return RatioVerdict(self.overturned, score=1.0 if self.overturned else 2.0)
+
+    async def veto(self, wake_id, margin, encoded, sensitivity=BALANCED):
+        self.vetoes_asked.append((margin, encoded, sensitivity))
+        return RatioVerdict(self.vetoed, score=2.5 if self.vetoed else 0.5)
 
     async def place(self, wake_id, encoded, offset, kaldi_end):
         self.places.append((encoded, offset, kaldi_end))
@@ -368,7 +394,69 @@ async def test_a_second_opinion_overturns_a_last_refusal():
     assert answer.wake_word_audio_ms == 950
     assert answer.detail["second_opinion"]["overturned"]
     # The pre-roll it was calibrated on, ending where Kaldi's window did
-    assert ctc.judged == [("last", ms_to_bytes(min(RATIO_WINDOW_MS, PREROLL_MS)))]
+    assert ctc.judged == [("last", ms_to_bytes(min(RATIO_WINDOW_MS, PREROLL_MS)), BALANCED)]
+
+
+DETECTION = PREROLL_MS / 1000
+"""Where the requests above say the wake word ended, in seconds."""
+
+
+@pytest.mark.asyncio
+async def test_an_overturned_refusal_starts_near_the_detection():
+    """Kaldi's end of the phrase is from the alignment it refused, which can
+    end inside the wake word, and Parakeet's placement can follow it there:
+    speech-to-text starts no earlier than a little before the detection."""
+    ctc = Ctc(overturned=True, placed=0.5)
+    verifier = Verifier(
+        [result(False, split=0.45, rejected_by="last")], split=SPLIT_PLACED, ctc=ctc
+    )
+    answer = await verify(verifier, PREROLL_MS + TAIL_MS)
+
+    assert answer.reason == "overturned_last"
+    assert answer.wake_word_audio_ms == round((DETECTION - OVERTURNED_BEFORE_DETECTION) * 1000)
+    # Both ends are still reported as they were
+    assert answer.detail["split_ms"] == 450
+    assert answer.detail["placed_ms"] == 500
+
+
+@pytest.mark.asyncio
+async def test_an_overturned_refusal_keeps_a_later_placement():
+    later = DETECTION - OVERTURNED_BEFORE_DETECTION + 0.1
+    ctc = Ctc(overturned=True, placed=later)
+    verifier = Verifier(
+        [result(False, split=0.45, rejected_by="prefix")], split=SPLIT_PLACED, ctc=ctc
+    )
+    answer = await verify(verifier, PREROLL_MS + TAIL_MS)
+
+    assert answer.reason == "overturned_prefix"
+    assert answer.wake_word_audio_ms == round(later * 1000)
+
+
+@pytest.mark.asyncio
+async def test_an_overturned_refusal_starts_near_the_detection_on_kaldi_s_split():
+    ctc = Ctc(overturned=True)
+    verifier = Verifier(
+        [result(False, split=0.45, rejected_by="last")], split=SPLIT_KALDI, ctc=ctc
+    )
+    answer = await verify(verifier, PREROLL_MS)
+
+    assert answer.reason == "overturned_last"
+    assert answer.wake_word_audio_ms == round((DETECTION - OVERTURNED_BEFORE_DETECTION) * 1000)
+
+
+@pytest.mark.asyncio
+async def test_an_acceptance_placed_early_is_left_there():
+    """Kaldi believed its alignment: a placement well before the detection
+    is the speaker's pause, not a wake word cut short."""
+    ctc = Ctc(placed=0.5)
+    accepted = result(True, split=0.45)
+    verifier = Verifier([accepted, accepted], split=SPLIT_PLACED, ctc=ctc)
+
+    assert await verify(verifier, PREROLL_MS) == MoreAudio(ms=TAIL_MS)
+    answer = await verify(verifier, PREROLL_MS + TAIL_MS)
+
+    assert answer.reason is None
+    assert answer.wake_word_audio_ms == 500
 
 
 @pytest.mark.asyncio
@@ -386,8 +474,9 @@ async def test_a_second_opinion_can_keep_a_refusal():
 
 
 @pytest.mark.asyncio
-async def test_a_confusable_is_not_second_guessed():
-    """Telling "nabu" from "now" is what Kaldi's lexicon is for."""
+async def test_a_confusable_stands_where_the_wake_word_keeps_it():
+    """A wake word whose second opinion may not overturn `confusable`:
+    telling "jarvis" from its confusables is left to Kaldi's lexicon."""
     ctc = Ctc(overturned=True)
     verifier = Verifier(
         [result(False, split=0.8, rejected_by="confusable")], split=SPLIT_PLACED, ctc=ctc
@@ -398,6 +487,99 @@ async def test_a_confusable_is_not_second_guessed():
     assert not answer.accepted
     assert answer.reason == "confusable"
     assert ctc.judged == []
+
+
+@pytest.mark.asyncio
+async def test_a_confusable_is_overturned_where_the_wake_word_allows_it():
+    ctc = Ctc(overturned=True, placed=0.95, overrides=OVERRIDABLE | {"confusable"})
+    verifier = Verifier(
+        [result(False, split=0.8, rejected_by="confusable", confusable_words="now")],
+        split=SPLIT_PLACED,
+        ctc=ctc,
+    )
+    answer = await verify(verifier, PREROLL_MS + TAIL_MS)
+
+    assert answer.accepted
+    assert answer.reason == "overturned_confusable"
+    # It was not "now" after all
+    assert answer.confusable is None
+    assert answer.wake_word_audio_ms == 950
+    assert [rejected_by for rejected_by, _, _ in ctc.judged] == ["confusable"]
+
+
+@pytest.mark.asyncio
+async def test_parakeet_can_refuse_what_kaldi_accepted():
+    """Said as soon as it is known: nothing waits for the audio placement
+    would have needed."""
+    ctc = Ctc(vetoed=True)
+    verifier = Verifier(
+        [result(True, split=0.9, confusable_margin=0.05)], split=SPLIT_PLACED, ctc=ctc
+    )
+    answer = await verify(verifier, PREROLL_MS)
+
+    assert isinstance(answer, Verdict)
+    assert not answer.accepted
+    assert answer.reason == VETOED
+    assert answer.wake_word_audio_ms is None
+    assert answer.detail["second_opinion"]["vetoed"]
+    assert answer.detail["second_opinion"]["score"] == 2.5
+    # Kaldi's margin, and the second opinion's window
+    assert ctc.vetoes_asked == [(0.05, ms_to_bytes(min(RATIO_WINDOW_MS, PREROLL_MS)), BALANCED)]
+    assert ctc.places == []
+
+
+@pytest.mark.asyncio
+async def test_an_acceptance_parakeet_lets_stand_is_placed():
+    ctc = Ctc(vetoed=False, placed=1.05)
+    accepted = result(True, split=0.9, confusable_margin=0.0)
+    verifier = Verifier([accepted, accepted], split=SPLIT_PLACED, ctc=ctc)
+
+    assert await verify(verifier, PREROLL_MS) == MoreAudio(ms=TAIL_MS)
+    answer = await verify(verifier, PREROLL_MS + TAIL_MS)
+
+    assert answer.accepted
+    assert answer.reason is None
+    assert answer.wake_word_audio_ms == 1050
+    assert answer.detail["second_opinion"] == {
+        "vetoed": False,
+        "score": 0.5,
+        "rival": None,
+        "rival_margin": None,
+    }
+
+
+@pytest.mark.asyncio
+async def test_no_veto_is_asked_for_a_wake_word_without_one():
+    ctc = Ctc(vetoed=None)
+    verifier = Verifier([result(True, split=0.9)], split=SPLIT_KALDI, ctc=ctc)
+    answer = await verify(verifier, PREROLL_MS)
+
+    assert answer.accepted
+    assert ctc.vetoes_asked == []
+    assert "second_opinion" not in answer.detail
+
+
+@pytest.mark.asyncio
+async def test_the_sensitivity_reaches_the_second_opinion_and_the_veto():
+    ctc = Ctc(overturned=True, vetoed=False)
+    verifier = Verifier(
+        [result(False, split=0.8, rejected_by="last"), result(True, split=0.8)],
+        split=SPLIT_KALDI,
+        ctc=ctc,
+    )
+    verifier.set_sensitivity(FEWER_MISSES)
+
+    assert (await verify(verifier, PREROLL_MS)).reason == "overturned_last"
+    assert (await verify(verifier, PREROLL_MS)).accepted
+    assert [sensitivity for _, _, sensitivity in ctc.judged] == [FEWER_MISSES]
+    assert [sensitivity for _, _, sensitivity in ctc.vetoes_asked] == [FEWER_MISSES]
+
+
+def test_an_unknown_sensitivity_is_refused():
+    verifier = Verifier([])
+    with pytest.raises(ValueError):
+        verifier.set_sensitivity("very")
+    assert verifier.sensitivity == BALANCED
 
 
 class SlowPlacing(Verifier):

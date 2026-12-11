@@ -60,15 +60,48 @@ now"). On its own it is too strict for some voices: on the office-multicap
 corpus (four Voice PEs, six speakers, the detector at 0.40) it verified 69%
 of the wake words the detector caught, and 25% of a child's.
 
-A `prefix` or `last` refusal gets a second opinion from Parakeet's CTC head
+A refusal gets a second opinion from Parakeet's CTC head
 (`voice/wake_ratio.py`, from voice-incubator): how much worse "okay nabu"
 explains the pre-roll than ordinary speech does, per frame, with near misses
-as rivals. Below the wake word's threshold the refusal is overturned. A
-`confusable` refusal stands: telling "nabu" from "now" needs Kaldi's
-lexicon. With it, 91% of those wake words were verified, the child's 88%; of
-near misses the detector fired on ("okay natalie", "okay now", synthesized
-in a room) 21.9% got through against Kaldi's 10.1%, and of 1.5 s windows of
-overheard speech and television 0.29% against 0.19%.
+as rivals. Below the wake word's threshold the refusal is overturned. For
+Hey Jarvis and Hey Mycroft only a `prefix` or `last` refusal is put to it;
+for Okay Nabu a `confusable` one is too, since Kaldi loses "nabu" to "now"
+on 90 of the 163 real wake words it refuses that way. With it, on the
+office-multicap corpus, 91% of those wake words were verified, the child's
+88%.
+
+An Okay Nabu that Kaldi accepts is put to Parakeet as well, which refuses it
+(`vetoed`) when it scores the window above 2.0, or above 1.65 when Kaldi
+found a confusable that explains it at least 0.03 per frame better than the
+wake phrase, short of the 0.1 that refuses it (`voice/ctc_wake.py`). Most
+real wake words are clear of that margin; most near misses Kaldi accepts are
+not.
+
+The thresholds move with the sensitivity a person picks on the app's page
+(`voice/settings.py`, stored in `<data>/settings.json`). Measured on 1,868
+real Okay Nabu windows from Voice PEs' NS and AEC taps (people, the Wake
+Word Collective and TTS played in a room), 3,997 synthesized near misses
+(787 the detector fires on) and 4,732 windows of speech, music, a quiet room
+and television (the detector never fires on them; cut where it would at a
+0.05 cutoff, and every 10 s):
+
+| Sensitivity             | Overturn | Veto | Real  | Near misses fired | All near misses | Speech, TV |
+| ----------------------- | -------- | ---- | ----- | ----------------- | --------------- | ---------- |
+| Fewer false wakes       | 0.9      | 1.4  | 88.0% | 12                | 67              | 4          |
+| Balanced (the default)  | 1.1      | 1.65 | 91.9% | 18                | 110             | 8          |
+| Fewer misses            | 1.3      | 1.7  | 95.0% | 37                | 208             | 24         |
+| 0.3.1 (no `confusable`) | 1.2      | —    | 87.7% | 21                | 136             | 39         |
+
+Of 138 Okay Nabu recordings users sent (`pytest -m audio`), most because the
+app got them wrong, balanced gets 109 right, 0.3.1 97. The four households
+that sent them do best at different steps: two at fewer misses (49 of 51,
+31 of 43), two at fewer false wakes (31 of 33, 8 of 11).
+
+The veto moves less than the overturn threshold, to 1.4 and 1.7: at 1.5,
+balanced refused two of one household's real wake words (1.54 and 1.61), and
+moving fewer misses' up as far lets through false wakes scored 1.78 and
+1.80. The veto above 2.0 stays where it is at every step. Hey Jarvis's and
+Hey Mycroft's thresholds move by the same 0.2, untested.
 
 ## Which satellite answers
 
@@ -127,6 +160,26 @@ cut, of commands after accepted wake words:
 | the detection    | 77%               | 16%             | 7%                 |
 | Kaldi's end      | 77%               | 11%             | 12%                |
 | placed (default) | 81%               | 12%             | 7%                 |
+
+After a refusal the second opinion overturned, Kaldi's end is from the
+alignment it refused, which can end inside the wake word, and Parakeet's
+placement can follow it there: speech-to-text heard "Abu, turn on the
+light". So after such a refusal it never starts more than 0.3 s before the
+detection. Measured the same way, on 1,028 commands said after an "Okay
+Nabu" that was overturned at balanced (office recordings of four speakers,
+each run through the verifier as the app runs it):
+
+| cut                                  | first word intact | first word lost | a stray word first |
+| ------------------------------------ | ----------------- | --------------- | ------------------ |
+| placed                               | 70.8%             | 5.0%            | 13.0%              |
+| placed, at most 0.3 s before (now)   | 72.5%             | 5.1%            | 11.7%              |
+| placed, at most 0.2 s before         | 72.6%             | 5.6%            | 11.2%              |
+
+It moves 12% of those boundaries (17% after `last`, 9% after `prefix`, 2%
+after `confusable`). A wake word Kaldi accepted keeps its placement: the
+same floor would move 14 of 1,903 and gain nothing. The info log says where
+speech-to-text started, beside the detection, and after an overturned
+refusal also Kaldi's and Parakeet's ends.
 
 `--split kaldi` and `--split none` send the others.
 
@@ -385,5 +438,55 @@ can be symlinks into a wyoming-wake-kaldi checkout rather than copies.
 ```bash
 python3 -m pytest
 ```
+
+### Wake words people reported
+
+`tests/test_wake_audio.py` replays wake words people reported through the
+real verifier, and checks each against what it really was. The audio is
+never committed: it is people's voices, and this repository is public. It
+goes in `var/wake-audio/` (git ignores `var/`):
+
+```
+var/wake-audio/
+  okay-nabu/           any spelling of a wake word the verifier has
+    positives/*.wav    the wake word: must be accepted
+    negatives/*.wav    not the wake word: must be rejected
+```
+
+WAVs from the debug page go in as they are. Where the satellite's detection
+falls matters, and it is 1500 ms into every one of them: Home Assistant hands
+the app 1.5 s of audio before an ESPHome satellite's detection. On 51 tagged
+recordings from one household, moving it 100–700 ms either way turned 4 of
+15 rejected near misses into accepted ones. A WAV made any other way should
+be trimmed to the same shape, the phrase ending about 1.3 s in, or have a
+`<name>.json` beside it: `{"detection_ms": 2300}`, or the debug page's own
+record of it, whose answer then shows beside today's.
+
+A table of every clip's verdict is printed at the end. These are off unless
+asked for, since a clip the verifier still gets wrong fails:
+
+```bash
+python3 -m pytest -m audio
+```
+
+They run at the balanced sensitivity; to replay them at another, set
+`WAKE_AUDIO_SENSITIVITY` to `fewer_false_wakes` or `fewer_misses`.
+
+They need what the app needs to verify: Kaldi staged (`script/stage_build`)
+and Parakeet in `var/models`, which the app downloads on its first start, or:
+
+```bash
+python3 -c 'import asyncio, pathlib; from voice.downloads import ensure_model; asyncio.run(ensure_model(pathlib.Path("var/models")))'
+```
+
+Without either, or without any clips, they are skipped.
+
+A replay gives the app's verdict to the last digit only with what the image
+runs: its Kaldi build (rhasspy-speech at the revision the `Dockerfile` pins,
+and `verify_decoderd` built against it with
+`voice/kaldi/decoderd/build.sh`), its onnxruntime and numpy, and one OpenBLAS
+thread (`tests/conftest.py` sets that). With other versions, Kaldi's and
+Parakeet's scores move by a few hundredths or thousandths, which turns a
+wake word right at a threshold.
 
 [wyoming-wake-kaldi]: https://github.com/OHF-Voice/wyoming-wake-kaldi

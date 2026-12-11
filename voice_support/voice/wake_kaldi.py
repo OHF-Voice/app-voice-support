@@ -12,7 +12,8 @@ The same decode aligns the phrase, so it also says where the wake word ends.
 That is a better boundary for speech-to-text than the detection itself,
 which is only where a threshold was crossed; Parakeet's CTC head, once it is
 loaded (``ctc_wake``), places it better still, and gives a second opinion on
-a `prefix` or `last` refusal.
+a refusal (`prefix` or `last`, and for some wake words `confusable`), and for
+some wake words on an acceptance too (the veto).
 
 What Parakeet reads does not depend on Kaldi's answer -- the second opinion's
 window ends at the detection, and placement reads from a fixed distance
@@ -84,10 +85,10 @@ from .verify import (
 )
 
 from .ctc_wake import KALDI_LEAD, PLACE_BEFORE_SECONDS
-from .wake_ratio import OVERRIDABLE
 
 if TYPE_CHECKING:
     from .ctc_wake import CtcWake, Encoded
+    from .wake_ratio import RatioVerdict
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -111,6 +112,18 @@ ENCODINGS_KEPT = 8
 
 OPINION = "Parakeet second opinion"
 PLACEMENT = "Parakeet boundary placement"
+
+VETOED = "vetoed"
+"""Why a wake word Kaldi accepted was refused: Parakeet's score for it was
+far above its threshold (``ctc_wake.WakeWordCtc.veto``)."""
+
+OVERTURNED_BEFORE_DETECTION = 0.3
+"""The furthest before the detection, in seconds, that speech-to-text starts
+after a refusal the second opinion overturned. Kaldi's end of the phrase is
+then from the alignment it refused, which can end inside the wake word, and
+speech-to-text heard "Abu," before the command. 0.2 s keeps as many
+commands intact but loses more first words (README, "Where the command
+begins")."""
 
 BYTE_RATE = SAMPLE_RATE * SAMPLE_WIDTH
 
@@ -307,30 +320,57 @@ class KaldiVerifier(Verifier):
                 if (retry.error is None) and (retry.accepted or (retry.split is not None)):
                     result, offset = retry, start + tail
 
+        # The window the encoder started on, unless the retry moved it.
+        window_end = offset + (end - start)
+        sensitivity = self.sensitivity
         second_opinion = (
-            ctc is not None and (not result.accepted) and result.rejected_by in OVERRIDABLE
+            ctc is not None
+            and (not result.accepted)
+            and result.rejected_by in ctc.overrides(wake_id)
         )
+
+        # An acceptance can still be refused, and that is known before any
+        # waiting for the audio placement needs, so a refusal is not held up.
+        veto: RatioVerdict | None = None
+        if ctc is not None and result.accepted and ctc.vetoes(wake_id):
+            if opinion_pcm := self._opinion_pcm(pcm, window_end):
+                veto = await ctc.veto(
+                    wake_id,
+                    result.confusable_margin,
+                    await asyncio.shield(self._encode(ctc, OPINION, opinion_pcm)),
+                    sensitivity,
+                )
+        vetoed = veto is not None and veto.overturned
+
         placing = (
             ctc is not None
             and self.split == SPLIT_PLACED
             and result.split is not None
-            and (result.accepted or second_opinion)
+            and ((result.accepted and not vetoed) or second_opinion)
         )
         if placing and len(pcm) < end + tail and not final:
             # Placement hears past the detection, as far as the retry does.
             return MoreAudio(ms=TAIL_MS - bytes_to_ms(len(pcm) - end))
 
         verdict = self._verdict(result, offset)
+        if veto is not None:
+            verdict.detail["second_opinion"] = {
+                "vetoed": vetoed,
+                "score": veto.score,
+                "rival": veto.rival,
+                "rival_margin": veto.rival_margin,
+            }
+            if vetoed:
+                verdict = replace(verdict, accepted=False, reason=VETOED)
         if second_opinion:
             assert ctc is not None
-            # The window the encoder started on, unless the retry moved it.
-            window_end = offset + (end - start)
             opinion_pcm = self._opinion_pcm(pcm, window_end)
             opinion = (
                 await ctc.second_opinion(
                     wake_id,
                     result.rejected_by,
                     await asyncio.shield(self._encode(ctc, OPINION, opinion_pcm)),
+                    sensitivity,
                 )
                 if opinion_pcm
                 else None
@@ -344,7 +384,10 @@ class KaldiVerifier(Verifier):
                 }
                 if opinion.overturned:
                     verdict = replace(
-                        verdict, accepted=True, reason=f"overturned_{result.rejected_by}"
+                        verdict,
+                        accepted=True,
+                        reason=f"overturned_{result.rejected_by}",
+                        confusable=None,
                     )
         if verdict.accepted and result.split is not None:
             verdict = await self._boundary(verdict, wake_id, result, offset, pcm, end, ctc)
@@ -379,18 +422,30 @@ class KaldiVerifier(Verifier):
         end: int,
         ctc: CtcWake | None,
     ) -> Verdict:
-        """Where speech-to-text should start, for an accepted wake word.
-        ``end`` is the detection, in bytes into ``pcm``."""
+        """Where speech-to-text should start, for an accepted wake word:
+        where Parakeet places the end of the phrase, never before Kaldi's end
+        of it, and for a refusal that was overturned never more than
+        ``OVERTURNED_BEFORE_DETECTION`` before the detection. ``end`` is the
+        detection, in bytes into ``pcm``."""
         if self.split == SPLIT_NONE:
             return verdict
         assert result.split is not None
         offset_s = bytes_to_ms(offset) / 1000
         kaldi_end = offset_s + result.split
+        # Kaldi refused it: its end is from an alignment it did not believe.
+        earliest = (
+            0.0
+            if result.accepted
+            else bytes_to_ms(end) / 1000 - OVERTURNED_BEFORE_DETECTION
+        )
         if self.split == SPLIT_KALDI:
-            return replace(verdict, wake_word_audio_ms=round(kaldi_end * 1000))
+            return replace(verdict, wake_word_audio_ms=round(max(kaldi_end, earliest) * 1000))
         if ctc is None:
             # The CTC head is not there yet (or knows no such wake word).
-            return replace(verdict, wake_word_audio_ms=round((kaldi_end + KALDI_LEAD) * 1000))
+            return replace(
+                verdict,
+                wake_word_audio_ms=round(max(kaldi_end + KALDI_LEAD, earliest) * 1000),
+            )
 
         placement_pcm = self._placement_pcm(pcm, end)
         encoded = await asyncio.shield(self._encode(ctc, PLACEMENT, placement_pcm))
@@ -399,7 +454,7 @@ class KaldiVerifier(Verifier):
         )
         verdict.detail["placed_ms"] = round(placed * 1000)
         verdict.detail["placed_as"] = spelled
-        return replace(verdict, wake_word_audio_ms=round(placed * 1000))
+        return replace(verdict, wake_word_audio_ms=round(max(placed, earliest) * 1000))
 
     def attach_ctc(self, ctc: CtcWake) -> None:
         self.ctc = ctc
@@ -410,6 +465,7 @@ class KaldiVerifier(Verifier):
             "split": self.split,
             # Parakeet arrives a while after startup, once downloaded.
             "second_opinion": self.ctc is not None,
+            "sensitivity": self.sensitivity,
             "max_window_seconds": self.config.max_window_seconds,
         }
 

@@ -1,7 +1,9 @@
 """Run the app.
 
-There is nothing to configure: the port is fixed, the verifier is whichever
-one finds its models, and what Home Assistant needs to know it asks for.
+There is nothing to configure here: the port is fixed, the verifier is
+whichever one finds its models, and what Home Assistant needs to know it asks
+for. The one choice left to a person, the sensitivity, is made on the app's
+page (``settings.py``).
 """
 
 from __future__ import annotations
@@ -26,6 +28,8 @@ from . import NAME, __version__, cpu, vad
 from .downloads import default_models_dir, ensure_model
 from .mdns import Advertiser
 from .server import build_app
+from .settings import FILE as SETTINGS_FILE
+from .settings import Settings
 from .verify import SPLIT_PLACED, SPLITS, Verifier, load_verifier
 from .wake_debug import FOLDER as WAKE_DEBUG_FOLDER
 from .wake_debug import WakeDebug
@@ -181,6 +185,8 @@ async def _run(args: argparse.Namespace) -> None:
 
     data_dir = Path(args.data_dir) if args.data_dir else _default_data_dir()
     wake_config = Path(args.wake_config) if args.wake_config else None
+    settings = Settings(data_dir / SETTINGS_FILE, verifier)
+    await asyncio.to_thread(settings.load)
 
     def about() -> dict:
         return {
@@ -212,7 +218,9 @@ async def _run(args: argparse.Namespace) -> None:
         if frontend is None:
             _LOGGER.warning("The page is not built (%s)", _FRONTEND)
         ui_runner = web.AppRunner(
-            build_ui_app(wake_debug, frontend, __version__, args.ui_trusted_proxy),
+            build_ui_app(
+                wake_debug, frontend, __version__, args.ui_trusted_proxy, settings=settings
+            ),
             access_log=None,
         )
         await ui_runner.setup()

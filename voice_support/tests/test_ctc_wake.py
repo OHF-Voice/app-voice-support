@@ -8,6 +8,8 @@ import asyncio
 import sys
 import threading
 import time
+
+import pytest
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -78,3 +80,93 @@ async def test_a_run_hung_up_on_before_it_got_the_model_never_uses_it(monkeypatc
     await asyncio.sleep(THREAD_SECONDS + 0.1)
     assert model.ran == ["holding"]
     assert not wake._working
+
+
+class Ratio:
+    """The second opinion's score, scripted: every window scores ``score``.
+    Records the threshold each judgement was made at."""
+
+    def __init__(self, score):
+        self.score = score
+        self.thresholds = []
+
+    def judge_log_probs(self, log_probs, rivals=True, threshold=None):
+        self.thresholds.append(threshold)
+        limit = 1.1 if threshold is None else threshold
+        return ctc_wake.RatioVerdict(self.score <= limit, self.score)
+
+
+def scored(score, wake_id="okay_nabu"):
+    """A CtcWake with the shipped settings for ``wake_id`` whose second
+    opinion scores every window ``score``."""
+    wake = ctc_wake.CtcWake(model=None, wake_words={})
+    wake.wake_words = {wake_id: ctc_wake.WAKE_WORDS[wake_id]}
+    wake._ratios = {wake_id: Ratio(score)}
+    return wake
+
+
+ENCODED = ctc_wake.Encoded(log_probs=None, frame_seconds=0.08)
+
+
+def test_okay_nabu_lets_parakeet_overturn_a_confusable_and_veto():
+    assert scored(0.5).overrides("okay_nabu") == {"last", "prefix", "confusable"}
+    assert scored(0.5).vetoes("okay_nabu")
+
+
+def test_other_wake_words_keep_kaldi_confusables_and_have_no_veto():
+    for wake_id in ("hey_jarvis", "hey_mycroft"):
+        assert scored(0.5, wake_id).overrides(wake_id) == {"last", "prefix"}
+        assert not scored(0.5, wake_id).vetoes(wake_id)
+
+
+def test_without_a_second_opinion_nothing_is_overturned_or_vetoed():
+    wake = ctc_wake.CtcWake(model=None, wake_words={})
+    assert wake.overrides("okay_nabu") == frozenset()
+    assert not wake.vetoes("okay_nabu")
+
+
+async def test_the_sensitivity_moves_the_overturn_threshold():
+    from voice.verify import BALANCED, FEWER_FALSE_WAKES, FEWER_MISSES
+
+    wake = scored(1.2)
+    verdicts = [
+        await wake.second_opinion("okay_nabu", "confusable", ENCODED, sensitivity)
+        for sensitivity in (FEWER_FALSE_WAKES, BALANCED, FEWER_MISSES)
+    ]
+    assert [v.overturned for v in verdicts] == [False, False, True]
+    assert wake._ratios["okay_nabu"].thresholds == pytest.approx([0.9, 1.1, 1.3])
+
+
+async def test_a_refusal_the_wake_word_keeps_is_not_scored():
+    wake = scored(0.1, "hey_mycroft")
+    verdict = await wake.second_opinion("hey_mycroft", "confusable", ENCODED)
+    assert not verdict.overturned
+    assert wake._ratios["hey_mycroft"].thresholds == []
+
+
+async def test_the_veto_needs_a_confusable_margin_below_the_any_limit():
+    # 1.8 is over the veto (1.65) but under veto_any (2.0)
+    assert (await scored(1.8).veto("okay_nabu", 0.05, ENCODED)).overturned
+    assert not (await scored(1.8).veto("okay_nabu", 0.01, ENCODED)).overturned
+    assert not (await scored(1.8).veto("okay_nabu", None, ENCODED)).overturned
+    # Over veto_any, whatever Kaldi's margin
+    assert (await scored(2.1).veto("okay_nabu", None, ENCODED)).overturned
+    assert (await scored(2.1).veto("okay_nabu", -0.2, ENCODED)).overturned
+    # Under the veto: a real wake word one household's satellite scored 1.61
+    assert not (await scored(1.6).veto("okay_nabu", 0.05, ENCODED)).overturned
+
+
+async def test_the_sensitivity_moves_the_veto_but_not_the_any_limit():
+    from voice.verify import FEWER_FALSE_WAKES, FEWER_MISSES
+
+    # 1.45: vetoed only where false wakes matter most (1.4)
+    assert (await scored(1.45).veto("okay_nabu", 0.05, ENCODED, FEWER_FALSE_WAKES)).overturned
+    # 1.68: let through where misses matter most (1.7), not at balanced (1.65)
+    assert not (await scored(1.68).veto("okay_nabu", 0.05, ENCODED, FEWER_MISSES)).overturned
+    assert (await scored(1.68).veto("okay_nabu", 0.05, ENCODED)).overturned
+    # 2.1 is over veto_any at every sensitivity
+    assert (await scored(2.1).veto("okay_nabu", 0.0, ENCODED, FEWER_MISSES)).overturned
+
+
+async def test_a_wake_word_without_a_veto_gets_none():
+    assert await scored(3.0, "hey_mycroft").veto("hey_mycroft", 0.1, ENCODED) is None

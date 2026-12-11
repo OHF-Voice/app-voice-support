@@ -1,7 +1,7 @@
 /**
- * Debug mode for wake word verification: the switch that keeps wake words,
- * what has been kept so far, and the list to listen to and tag them in.
- * Downloads are links the browser follows itself.
+ * The Debug page: debug mode for wake word verification. The switch that
+ * keeps wake words, what has been kept so far, and the list to listen to
+ * and tag them in. Downloads are links the browser follows itself.
  */
 import { consume } from "@lit/context";
 import { mdiDeleteSweepOutline, mdiDownload } from "@mdi/js";
