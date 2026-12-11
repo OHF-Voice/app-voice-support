@@ -30,7 +30,7 @@
   },
   "wake_words": {
     "heading": "Confusables and pronunciations",
-    "intro": "Confusables are phrases a wake word must not be taken for: when one fits what was heard better than the wake word, the wake word is rejected. Pronunciations are how Voice Support expects the wake word's words to sound. Both come tuned with each wake word on recordings; change them when a wake word keeps being rejected for one confusable, or accepted for something that is not the wake word. A change takes a few seconds to build.",
+    "intro": "Confusables are phrases a wake word must not be taken for: when one fits what was heard better than the wake word, the wake word is rejected. Pronunciations are how Voice Support expects the wake word's words to sound. Both come tuned with each wake word on recordings; change them when a wake word keeps being rejected for one confusable, or accepted for something that is not the wake word. Saving rebuilds the wake word; the old one goes on working until the new one is ready.",
     "not_editable": "This install of Voice Support cannot rebuild wake words, so they can only be shown here.",
     "choose": "Wake word",
     "edited": "changed",

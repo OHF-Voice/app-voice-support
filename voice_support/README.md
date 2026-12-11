@@ -216,6 +216,33 @@ its own also cannot be shadowed by an installed or editable copy of the
 original, which is a failure that looks like a wrong answer rather than an
 import error. `voice/kaldi/__init__.py` says what was changed.
 
+### Editing a wake word
+
+The Settings page edits a wake word's confusables and the pronunciations of
+its words (`voice/wake_editor.py`). An edit is kept as what was added to and
+taken from `wake.yaml`'s lists, in `<data>/wake_words.json`, so a release
+that changes the shipped lists still applies it. Its graphs are built under
+`<data>/wake-train/<signature>`, and found there again on the next start.
+
+Saving builds the wake word's four graphs and starts a decoder on all twelve
+while the old one goes on verifying, swaps them, and stops the old one once
+its decodes are done (`KaldiVerifier.apply_edit`): about 2 s on a desktop
+PC, not yet timed on a Home Assistant Green. Parakeet's rivals follow: an
+added confusable becomes one, unless it is a spelling of the wake word or
+written in `/ipa/`, and a removed one is dropped. A saved edit that no longer
+loads, after an update, leaves that wake word as shipped and the page shows
+why.
+
+For this the image keeps what building graphs runs
+(`SpeechTools.graph_tools`): thirteen Kaldi programs, three of OpenFST's,
+`mkgraph.sh`, Kaldi's `make_lexicon_fst.py` and the model's tree. Most of
+the libraries they link the decoder already did, so the image grew by
+about 14 MB (458 to 471 MB, standalone). Kaldi's `prepare_lang.sh` is not among them: it needs Perl with
+modules Debian's `perl-base` lacks, another ~50 MB. `voice/kaldi/lang.py`
+does its part in Python instead, and `tests/test_lang.py` checks its output
+against the script's, file for file; the image's twelve graphs are
+byte-identical either way.
+
 ### The retry
 
 A detector that fires before the speaker has finished leaves the last phoneme

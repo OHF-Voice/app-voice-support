@@ -4,8 +4,9 @@
  * as changed here (``wake_editor.py``).
  *
  * Changes are a draft until saved: saving rebuilds the wake word's graphs
- * on the server, which takes a few seconds on a Home Assistant Green, and
- * the old ones go on verifying until the new ones are in.
+ * on the server, about 2 s on a desktop PC (not yet timed on a Home
+ * Assistant Green), and the old ones go on verifying until the new ones
+ * are in.
  */
 import { consume } from "@lit/context";
 import { mdiClose, mdiPlus, mdiRestore } from "@mdi/js";

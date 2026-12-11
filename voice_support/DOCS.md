@@ -48,6 +48,36 @@ It applies to all your satellites at once, from the next wake word on. If
 neither direction helps, keep what your satellites hear (below) and send it
 to us.
 
+## Confusables and pronunciations
+
+Each wake word comes with a list of phrases it must not be taken for, its
+_confusables_ ("okay now" for Okay Nabu, "hey jaws" for Hey Jarvis), and
+with the ways its words are said. When what a satellite heard fits a
+confusable better than the wake word, the wake word is refused.
+
+If one confusable keeps costing you real wake words, or something that is
+not on the list keeps waking your satellites, you can change them. Open
+**Voice Support** in the sidebar, go to **Settings**, and pick the wake word
+under **Confusables and pronunciations**:
+
+- Press × on a confusable to take it out, and the arrow to put it back.
+- Type a phrase and press **Add** to add one. If it has a word the app does
+  not know, it asks how that word is said, as phonemes; **Phonemes you can
+  use** lists them.
+- Add or take out pronunciations of the wake word's own words the same way,
+  for instance "jarvis" said without its r.
+
+Nothing changes until you press **Save**. The app then rebuilds that wake
+word and goes on checking with the old one until the new one is ready.
+**Reset** puts the wake word back as it came.
+
+The lists that come with the app were tuned on recordings; your changes are
+not, so change one thing at a time and keep wake word audio (below) to see
+whether it helped. Taking a confusable out lets through more of what sounds
+like it. Your changes apply to all your satellites and are kept when the app
+restarts or is updated. If an update leaves one that no longer works, the
+page says so, and that wake word is checked as it came.
+
 ## When it gets a wake word wrong
 
 If the app refuses you when you did say the wake word, or lets something

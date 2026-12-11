@@ -12,7 +12,8 @@ here, so this does not quietly go stale when either changes. And what
 rebuilding a wake word's graphs runs, for the page to edit its confusables
 and pronunciations with: the programs ``voice.kaldi.kaldi`` names
 (``SpeechTools.graph_tools``), the libraries they link, and the model's
-tree, about 35 MB. Perl, which Kaldi's ``prepare_lang.sh`` needs, is not:
+tree: about 14 MB more, as the decoder links most of those libraries
+too. Perl, which Kaldi's ``prepare_lang.sh`` needs, is not:
 ``voice/kaldi/lang.py`` does that part.
 
     script/prune_runtime <staged local/> <destination>

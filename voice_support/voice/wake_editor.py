@@ -4,7 +4,8 @@ what a person changed (``wake_edits``), and the commands that change them.
 
 A change is applied by the verifier (``KaldiVerifier.apply_edit``): the
 wake word's graphs are rebuilt and a decoder started on them while the old
-one goes on verifying, which takes a few seconds on a Home Assistant Green.
+one goes on verifying. That takes about 2 s on a desktop PC; it has not
+been timed on a Home Assistant Green.
 """
 
 from __future__ import annotations

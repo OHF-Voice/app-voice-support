@@ -29,8 +29,9 @@ import type {
   WakeWordsState,
 } from "./types.js";
 
-/** How long an edit may take to build: a Home Assistant Green rebuilds a
- * wake word's graphs and starts a decoder on them in well under this. */
+/** How long an edit may take to build: a wake word's graphs are rebuilt
+ * and a decoder started on them in about 2 s on a desktop PC; not yet timed
+ * on a Home Assistant Green, so this leaves a wide margin. */
 const EDIT_TIMEOUT_MS = 300000;
 
 const CONNECT_TIMEOUT_MS = 30000;

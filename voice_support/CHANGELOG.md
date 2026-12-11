@@ -22,6 +22,12 @@
   A recording's details say which sensitivity it was checked at.
 - Wake word debugging, **Keep wake word audio** and the recordings it kept,
   moved to their own **Debug** page.
+- **Confusables and pronunciations** on the **Settings** page: take out a
+  phrase a wake word keeps being refused for ("hey jaws" for Hey Jarvis),
+  add one it keeps being taken for, or change how its words are said. The
+  app rebuilds that wake word while the old one goes on working, keeps the
+  change across restarts and updates, and **Reset** puts it back as it came.
+  The image is about 14 MB larger for the tools that rebuild a wake word.
 
 ## 0.3.1
 

@@ -84,9 +84,9 @@ RUN \
 
 # The graphs for every wake word in wake.yaml, built here so that the app
 # starts on them at once. The image below keeps only what rebuilding one
-# runs (``SpeechTools.graph_tools``, ~35 MB), for the page to edit a wake
-# word's confusables and pronunciations with; the rest of Kaldi and OpenFST
-# and the training FSTs are ~160 MB it leaves behind. A wake word cannot be
+# runs (``SpeechTools.graph_tools``, ~14 MB more), for the page to edit a
+# wake word's confusables and pronunciations with; the rest of Kaldi and
+# OpenFST and the training FSTs are ~180 MB it leaves behind. A wake word cannot be
 # added without rebuilding the image.
 RUN \
     if [ -f voice/kaldi/decoderd/verify_decoderd ]; then \
