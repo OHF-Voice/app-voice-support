@@ -13,7 +13,12 @@ import toast from "sonner-js";
 import "@home-assistant/webawesome/dist/components/icon/icon.js";
 import "@home-assistant/webawesome/dist/components/spinner/spinner.js";
 
-import type { Recording, SettingsState, WakeDebugState } from "../api/types.js";
+import type {
+  Recording,
+  SettingsState,
+  WakeDebugState,
+  WakeWordsState,
+} from "../api/types.js";
 import { VoiceApi } from "../api/voice-api.js";
 import { activeLocale, type LocalizeFunc, makeLocalize } from "../common/localize.js";
 import {
@@ -21,6 +26,7 @@ import {
   darkModeContext,
   localizeContext,
   settingsContext,
+  wakeWordsContext,
   type WakeDebugView,
   wakeDebugContext,
 } from "../context/index.js";
@@ -55,6 +61,10 @@ export class VoiceApp extends LitElement {
   /** Only provided: the Settings page reads it, the shell does not. */
   @provide({ context: settingsContext })
   protected _settings: SettingsState | null = null;
+
+  /** Only provided, as the settings are. */
+  @provide({ context: wakeWordsContext })
+  protected _wakeWords: WakeWordsState | null = null;
 
   @state() private _page: Page = pageFromPath(window.location.pathname);
   @state() private _connected = false;
@@ -212,6 +222,9 @@ export class VoiceApp extends LitElement {
         switch (event) {
           case "settings/state":
             this._settings = data as SettingsState;
+            return;
+          case "wake_words/state":
+            this._wakeWords = data as WakeWordsState;
             return;
           case "wake_debug/state":
             state = data as WakeDebugState;

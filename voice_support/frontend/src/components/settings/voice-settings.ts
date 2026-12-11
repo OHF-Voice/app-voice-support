@@ -1,7 +1,7 @@
 /**
- * The Settings page: how the app verifies wake words. Today that is the
- * sensitivity alone, and an app with no wake words to verify has nothing
- * to set.
+ * The Settings page: how the app verifies wake words, the sensitivity and
+ * each wake word's confusables and pronunciations. An app with no wake words
+ * to verify has nothing to set.
  */
 import { consume } from "@lit/context";
 import { css, html, LitElement, nothing } from "lit";
@@ -14,6 +14,7 @@ import { emptyStateStyles } from "../../styles/empty-state.js";
 import { voiceStyles } from "../../styles/shared.js";
 
 import "./voice-sensitivity.js";
+import "./voice-wake-words.js";
 
 @customElement("voice-settings")
 export class VoiceSettings extends LitElement {
@@ -45,7 +46,8 @@ export class VoiceSettings extends LitElement {
         ${this._localize("settings.nothing")}
       </p>`;
     }
-    return html`<voice-sensitivity></voice-sensitivity>`;
+    return html`<voice-sensitivity></voice-sensitivity>
+      <voice-wake-words></voice-wake-words>`;
   }
 }
 

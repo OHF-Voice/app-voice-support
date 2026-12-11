@@ -18,13 +18,20 @@ import type {
   EventMessage,
   Recording,
   ResultMessage,
+  LookedUpWord,
   ServerInfoMessage,
   Sensitivity,
   SettingsState,
   SubscriptionCallback,
   Tag,
   WakeDebugState,
+  WakeWordEdit,
+  WakeWordsState,
 } from "./types.js";
+
+/** How long an edit may take to build: a Home Assistant Green rebuilds a
+ * wake word's graphs and starts a decoder on them in well under this. */
+const EDIT_TIMEOUT_MS = 300000;
 
 const CONNECT_TIMEOUT_MS = 30000;
 const RECONNECT_MAX_DELAY_MS = 30000;
@@ -110,8 +117,9 @@ export class VoiceApi {
   /** Hear the server's events: at once ``wake_debug/state``,
    * ``wake_debug/recordings`` (all of them) and ``settings/state``, then
    * ``wake_debug/recording`` (one new or retagged), ``wake_debug/removed``
-   * (their ids), ``wake_debug/state`` and ``settings/state`` as they
-   * happen. Lost on a disconnect: subscribe again on the next
+   * (their ids), ``wake_debug/state``, ``settings/state`` and
+   * ``wake_words/state`` as they happen (the last also at once, from a
+   * server that has wake words to edit). Lost on a disconnect: subscribe again on the next
    * ``onConnected``. */
   async subscribe(callback: SubscriptionCallback): Promise<void> {
     const messageId = this._nextMessageId();
@@ -121,6 +129,42 @@ export class VoiceApi {
 
   setSensitivity(sensitivity: Sensitivity): Promise<SettingsState> {
     return this.sendCommand<SettingsState>("settings/sensitivity", { sensitivity });
+  }
+
+  /** Each word of ``phrase`` and the pronunciations ``wakeWord`` would use. */
+  lookUpPhrase(wakeWord: string, phrase: string): Promise<LookedUpWord[]> {
+    return this.sendCommand<LookedUpWord[]>("wake_words/lookup", {
+      wake_word: wakeWord,
+      phrase,
+    });
+  }
+
+  /** ``phonemes`` tidied, or an ``invalid_args`` error naming the ones the
+   * model does not have. */
+  checkPhonemes(wakeWord: string, phonemes: string): Promise<string> {
+    return this.sendCommand<string>("wake_words/check_phonemes", {
+      wake_word: wakeWord,
+      phonemes,
+    });
+  }
+
+  /** Verify ``wakeWord`` with ``edit`` from now on: answered once it is
+   * built and in use. */
+  editWakeWord(wakeWord: string, edit: WakeWordEdit): Promise<WakeWordsState> {
+    return this.sendCommand<WakeWordsState>(
+      "wake_words/set",
+      { wake_word: wakeWord, edit },
+      EDIT_TIMEOUT_MS
+    );
+  }
+
+  /** ``wakeWord`` as wake.yaml has it again. */
+  resetWakeWord(wakeWord: string): Promise<WakeWordsState> {
+    return this.sendCommand<WakeWordsState>(
+      "wake_words/reset",
+      { wake_word: wakeWord },
+      EDIT_TIMEOUT_MS
+    );
   }
 
   setDebugMode(enabled: boolean): Promise<WakeDebugState> {

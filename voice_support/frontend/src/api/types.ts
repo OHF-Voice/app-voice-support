@@ -61,6 +61,75 @@ export interface SettingsState {
   adjustable: boolean;
 }
 
+// ----------------------------------------------------------------------
+// Wake words: confusables and pronunciations (``wake_editor.py``)
+
+/** Changes to one list wake.yaml gives: entries taken out (by their text)
+ * and entries added after the rest. */
+export interface ListEdit {
+  added: string[];
+  removed: string[];
+}
+
+/** A person's changes to one wake word, as the server keeps them. */
+export interface WakeWordEdit {
+  confusables?: ListEdit;
+  /** By word. */
+  pronunciations?: Record<string, ListEdit>;
+}
+
+export interface ConfusableView {
+  text: string;
+  /** In wake.yaml, as against added here. */
+  shipped: boolean;
+  /** Shipped, and taken out. */
+  removed: boolean;
+}
+
+export interface PronunciationView {
+  /** Space-separated phonemes, e.g. ``n ˈæ b u``. */
+  phonemes: string;
+  /** From wake.yaml or the model's lexicon, as against added here. */
+  shipped: boolean;
+  removed: boolean;
+}
+
+export interface WordView {
+  word: string;
+  /** A word of the wake phrase, rather than one a confusable needed. */
+  in_phrase: boolean;
+  pronunciations: PronunciationView[];
+}
+
+export interface WakeWordView {
+  id: string;
+  phrase: string;
+  /** Some edit of it is in use. */
+  edited: boolean;
+  /** An edit of it is being built. */
+  building: boolean;
+  /** Why its saved edit is not in use, when it is not. */
+  error: string | null;
+  confusables: ConfusableView[];
+  words: WordView[];
+  edit: WakeWordEdit;
+}
+
+export interface WakeWordsState {
+  /** False when this install cannot build graphs, or keep edits. */
+  editable: boolean;
+  /** Every phoneme a pronunciation may use, in the model's order. */
+  phonemes: string[];
+  wake_words: WakeWordView[];
+}
+
+/** One word of a phrase, and how the wake word would say it; none for a
+ * word that needs a pronunciation given. */
+export interface LookedUpWord {
+  word: string;
+  pronunciations: string[];
+}
+
 /** What a person says a recording holds; null until someone has listened. */
 export type Tag = "wake_word" | "not_wake_word";
 
