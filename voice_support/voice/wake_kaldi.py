@@ -117,6 +117,14 @@ VETOED = "vetoed"
 """Why a wake word Kaldi accepted was refused: Parakeet's score for it was
 far above its threshold (``ctc_wake.WakeWordCtc.veto``)."""
 
+OVERTURNED_BEFORE_DETECTION = 0.3
+"""The furthest before the detection, in seconds, that speech-to-text starts
+after a refusal the second opinion overturned. Kaldi's end of the phrase is
+then from the alignment it refused, which can end inside the wake word, and
+speech-to-text heard "Abu," before the command. 0.2 s keeps as many
+commands intact but loses more first words (README, "Where the command
+begins")."""
+
 BYTE_RATE = SAMPLE_RATE * SAMPLE_WIDTH
 
 class KaldiVerifier(Verifier):
@@ -414,18 +422,30 @@ class KaldiVerifier(Verifier):
         end: int,
         ctc: CtcWake | None,
     ) -> Verdict:
-        """Where speech-to-text should start, for an accepted wake word.
-        ``end`` is the detection, in bytes into ``pcm``."""
+        """Where speech-to-text should start, for an accepted wake word:
+        where Parakeet places the end of the phrase, never before Kaldi's end
+        of it, and for a refusal that was overturned never more than
+        ``OVERTURNED_BEFORE_DETECTION`` before the detection. ``end`` is the
+        detection, in bytes into ``pcm``."""
         if self.split == SPLIT_NONE:
             return verdict
         assert result.split is not None
         offset_s = bytes_to_ms(offset) / 1000
         kaldi_end = offset_s + result.split
+        # Kaldi refused it: its end is from an alignment it did not believe.
+        earliest = (
+            0.0
+            if result.accepted
+            else bytes_to_ms(end) / 1000 - OVERTURNED_BEFORE_DETECTION
+        )
         if self.split == SPLIT_KALDI:
-            return replace(verdict, wake_word_audio_ms=round(kaldi_end * 1000))
+            return replace(verdict, wake_word_audio_ms=round(max(kaldi_end, earliest) * 1000))
         if ctc is None:
             # The CTC head is not there yet (or knows no such wake word).
-            return replace(verdict, wake_word_audio_ms=round((kaldi_end + KALDI_LEAD) * 1000))
+            return replace(
+                verdict,
+                wake_word_audio_ms=round(max(kaldi_end + KALDI_LEAD, earliest) * 1000),
+            )
 
         placement_pcm = self._placement_pcm(pcm, end)
         encoded = await asyncio.shield(self._encode(ctc, PLACEMENT, placement_pcm))
@@ -434,7 +454,7 @@ class KaldiVerifier(Verifier):
         )
         verdict.detail["placed_ms"] = round(placed * 1000)
         verdict.detail["placed_as"] = spelled
-        return replace(verdict, wake_word_audio_ms=round(placed * 1000))
+        return replace(verdict, wake_word_audio_ms=round(max(placed, earliest) * 1000))
 
     def attach_ctc(self, ctc: CtcWake) -> None:
         self.ctc = ctc

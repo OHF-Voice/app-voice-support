@@ -177,6 +177,22 @@ def _has_wake_word(start: RunStart) -> bool:
     return (start.wake_word_phrase is not None) and (start.wake_word_audio_ms > 0)
 
 
+def _boundary_note(start: RunStart, verdict: Verdict) -> str:
+    """Where speech-to-text starts, beside the detection; after an overturned
+    refusal also Kaldi's end of the phrase and where Parakeet placed it, so
+    that a wake word heard by speech-to-text can be told from the log."""
+    if verdict.wake_word_audio_ms is None:
+        return ""
+    note = f"; command from {verdict.wake_word_audio_ms} ms (detection {start.wake_word_audio_ms} ms"
+    detail = verdict.detail or {}
+    if (verdict.reason or "").startswith("overturned_"):
+        if detail.get("split_ms") is not None:
+            note += f", Kaldi's end {detail['split_ms']} ms"
+        if detail.get("placed_ms") is not None:
+            note += f", placed {detail['placed_ms']} ms as '{detail.get('placed_as')}'"
+    return note + ")"
+
+
 async def _run(request: web.Request) -> web.WebSocketResponse:
     """One interaction, from the satellite's first audio to its last.
 
@@ -441,7 +457,7 @@ class _Run:
         if verdict.accepted and not answers:
             reason = utterance.reason()
         _LOGGER.info(
-            "%s: %s: %s%s (%.0f ms)",
+            "%s: %s: %s%s (%.0f ms)%s",
             satellite,
             phrase,
             "accepted"
@@ -451,6 +467,7 @@ class _Run:
             else "rejected",
             "" if reason is None else f" ({reason})",
             (time.monotonic() - began) * 1000,
+            _boundary_note(start, verdict) if (verdict.accepted and answers) else "",
         )
         if verdict.detail:
             _LOGGER.debug("%s: %s: %s", satellite, phrase, verdict.detail)

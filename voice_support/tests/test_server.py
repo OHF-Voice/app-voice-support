@@ -179,6 +179,38 @@ def test_a_confusable_rejection_names_what_was_heard(caplog):
     assert "okay nabu: rejected (confusable: 'naruto')" in caplog.text
 
 
+def test_an_acceptance_says_where_the_command_begins(caplog):
+    verifier = FakeVerifier([Verdict(accepted=True, wake_word_audio_ms=940)])
+    with caplog.at_level("INFO", logger="voice.server"):
+        run(_run(verifier))
+
+    assert f"; command from 940 ms (detection {WAKE_MS} ms)" in caplog.text
+
+
+def test_an_overturned_refusal_says_where_each_end_was(caplog):
+    """Where Kaldi and Parakeet put the end of the phrase, beside where
+    speech-to-text was told to start: a command that begins with the wake
+    word's tail can be told from the log."""
+    verifier = FakeVerifier(
+        [
+            Verdict(
+                accepted=True,
+                reason="overturned_last",
+                wake_word_audio_ms=700,
+                detail={"split_ms": 450, "placed_ms": 500, "placed_as": "okay nabu"},
+            )
+        ]
+    )
+    with caplog.at_level("INFO", logger="voice.server"):
+        run(_run(verifier))
+
+    assert (
+        "okay nabu: accepted (overturned_last)" in caplog.text
+        and f"; command from 700 ms (detection {WAKE_MS} ms, Kaldi's end 450 ms, "
+        "placed 500 ms as 'okay nabu')" in caplog.text
+    )
+
+
 async def test_overlapping_verifications_identify_each_satellite(caplog):
     """Two wake words at once, so neither waits on the other for its turn:
     the decoder is what they wait for."""

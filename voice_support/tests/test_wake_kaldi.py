@@ -35,6 +35,7 @@ from voice.verify import (  # noqa: E402
 )
 from voice.wake_kaldi import (  # noqa: E402
     OPINION,
+    OVERTURNED_BEFORE_DETECTION,
     PLACEMENT,
     RATIO_WINDOW_MS,
     TAIL_MS,
@@ -394,6 +395,68 @@ async def test_a_second_opinion_overturns_a_last_refusal():
     assert answer.detail["second_opinion"]["overturned"]
     # The pre-roll it was calibrated on, ending where Kaldi's window did
     assert ctc.judged == [("last", ms_to_bytes(min(RATIO_WINDOW_MS, PREROLL_MS)), BALANCED)]
+
+
+DETECTION = PREROLL_MS / 1000
+"""Where the requests above say the wake word ended, in seconds."""
+
+
+@pytest.mark.asyncio
+async def test_an_overturned_refusal_starts_near_the_detection():
+    """Kaldi's end of the phrase is from the alignment it refused, which can
+    end inside the wake word, and Parakeet's placement can follow it there:
+    speech-to-text starts no earlier than a little before the detection."""
+    ctc = Ctc(overturned=True, placed=0.5)
+    verifier = Verifier(
+        [result(False, split=0.45, rejected_by="last")], split=SPLIT_PLACED, ctc=ctc
+    )
+    answer = await verify(verifier, PREROLL_MS + TAIL_MS)
+
+    assert answer.reason == "overturned_last"
+    assert answer.wake_word_audio_ms == round((DETECTION - OVERTURNED_BEFORE_DETECTION) * 1000)
+    # Both ends are still reported as they were
+    assert answer.detail["split_ms"] == 450
+    assert answer.detail["placed_ms"] == 500
+
+
+@pytest.mark.asyncio
+async def test_an_overturned_refusal_keeps_a_later_placement():
+    later = DETECTION - OVERTURNED_BEFORE_DETECTION + 0.1
+    ctc = Ctc(overturned=True, placed=later)
+    verifier = Verifier(
+        [result(False, split=0.45, rejected_by="prefix")], split=SPLIT_PLACED, ctc=ctc
+    )
+    answer = await verify(verifier, PREROLL_MS + TAIL_MS)
+
+    assert answer.reason == "overturned_prefix"
+    assert answer.wake_word_audio_ms == round(later * 1000)
+
+
+@pytest.mark.asyncio
+async def test_an_overturned_refusal_starts_near_the_detection_on_kaldi_s_split():
+    ctc = Ctc(overturned=True)
+    verifier = Verifier(
+        [result(False, split=0.45, rejected_by="last")], split=SPLIT_KALDI, ctc=ctc
+    )
+    answer = await verify(verifier, PREROLL_MS)
+
+    assert answer.reason == "overturned_last"
+    assert answer.wake_word_audio_ms == round((DETECTION - OVERTURNED_BEFORE_DETECTION) * 1000)
+
+
+@pytest.mark.asyncio
+async def test_an_acceptance_placed_early_is_left_there():
+    """Kaldi believed its alignment: a placement well before the detection
+    is the speaker's pause, not a wake word cut short."""
+    ctc = Ctc(placed=0.5)
+    accepted = result(True, split=0.45)
+    verifier = Verifier([accepted, accepted], split=SPLIT_PLACED, ctc=ctc)
+
+    assert await verify(verifier, PREROLL_MS) == MoreAudio(ms=TAIL_MS)
+    answer = await verify(verifier, PREROLL_MS + TAIL_MS)
+
+    assert answer.reason is None
+    assert answer.wake_word_audio_ms == 500
 
 
 @pytest.mark.asyncio

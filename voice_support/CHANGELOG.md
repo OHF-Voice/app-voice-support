@@ -22,6 +22,13 @@
   A recording's details say which sensitivity it was checked at.
 - Wake word debugging, **Keep wake word audio** and the recordings it kept,
   moved to their own **Debug** page.
+- After a wake word the second opinion let through, speech-to-text no
+  longer starts inside the wake word and hears "Abu, turn on the light": it
+  starts no more than 0.3 s before the detection. Of 1,028 commands said
+  after such a wake word, 72.5% keep their first word intact instead of
+  70.8%, 11.7% start with a stray word instead of 13.0%, and 5.1% lose their
+  first word instead of 5.0%. Wake words Kaldi accepted are not affected.
+  The log now says where speech-to-text started.
 
 ## 0.3.1
 
