@@ -105,8 +105,11 @@ export class VoiceWakeWords extends LitElement {
         font-size: var(--wa-font-size-l);
         font-weight: var(--wa-font-weight-semibold);
       }
+      /* A bar in the brand colour sets each list apart. */
       h3 {
-        margin: 0;
+        margin: var(--wa-space-xs) 0 0;
+        padding-inline-start: var(--wa-space-xs);
+        border-inline-start: 3px solid var(--voice-primary);
         font-size: var(--wa-font-size-m);
         font-weight: var(--wa-font-weight-semibold);
       }
@@ -143,13 +146,36 @@ export class VoiceWakeWords extends LitElement {
         font-size: var(--wa-font-size-s);
         background: var(--wa-color-surface-default);
       }
+      /* Added here: green, as an accepted wake word is on the Debug page. */
       .chip.added {
-        border-color: var(--voice-primary);
-        background: var(--voice-primary-light);
+        border-color: var(--voice-success);
+        background: color-mix(in srgb, var(--voice-success), transparent 85%);
+      }
+      /* Taken out here: red, and struck through. */
+      .chip.removed {
+        border-color: color-mix(in srgb, var(--voice-error), transparent 40%);
+        background: color-mix(in srgb, var(--voice-error), transparent 88%);
       }
       .chip.removed span {
         text-decoration: line-through;
         color: var(--wa-color-text-quiet);
+      }
+      /* The spelling the second opinion scores: the brand colour. */
+      .chip.scored {
+        border-color: var(--voice-primary);
+        background: var(--voice-tint-strong);
+        padding-inline-end: var(--wa-space-3xs);
+      }
+      .legend {
+        display: flex;
+        flex-wrap: wrap;
+        gap: var(--wa-space-xs);
+        align-items: center;
+        font-size: var(--wa-font-size-s);
+      }
+      .unsaved {
+        color: var(--voice-warning);
+        font-size: var(--wa-font-size-s);
       }
       .chip button {
         display: inline-flex;
@@ -273,12 +299,13 @@ export class VoiceWakeWords extends LitElement {
          chip's flex row. */
       .tag {
         margin-inline-start: var(--wa-space-xs);
-        padding: 0 var(--wa-space-2xs);
-        border: var(--wa-border-width-s) solid var(--wa-color-surface-border);
+        padding: 0 var(--wa-space-xs);
         border-radius: var(--wa-border-radius-pill);
-        color: var(--wa-color-text-quiet);
+        background: var(--voice-primary);
+        color: var(--voice-on-primary);
         font-size: var(--wa-font-size-2xs);
-        line-height: 1.6;
+        font-weight: var(--wa-font-weight-semibold);
+        line-height: 1.7;
       }
     `,
   ];
@@ -469,14 +496,15 @@ export class VoiceWakeWords extends LitElement {
     this._spellingText = "";
   }
 
+  /** The spelling the second opinion scores: the first shipped, which
+   * stays (``edited_spellings`` in ``ctc_wake.py``). */
+  private get _scored(): string | undefined {
+    return this._shipped("spellings")[0];
+  }
+
   private _removeSpelling(text: string): void {
-    const left = this._inUse("spellings").filter(
-      (s) => normalized(s) !== normalized(text)
-    );
-    if (!left.length) {
-      notifyError(this._localize("wake_words.last_spelling"));
-      return;
-    }
+    const scored = this._scored;
+    if (scored && normalized(text) === normalized(scored)) return;
     this._setList("spellings", (list) =>
       setPresent(list, this._shipped("spellings"), text, false)
     );
@@ -574,7 +602,12 @@ export class VoiceWakeWords extends LitElement {
       <p>${l("wake_words.intro")}</p>
       ${
         state.editable
-          ? nothing
+          ? html`<div class="legend">
+              <span class="chip added"><span>${l("wake_words.legend_added")}</span></span>
+              <span class="chip removed"
+                ><span>${l("wake_words.legend_removed")}</span></span
+              >
+            </div>`
           : html`<p class="hint">${l("wake_words.not_editable")}</p>`
       }
       ${
@@ -631,6 +664,11 @@ export class VoiceWakeWords extends LitElement {
             : nothing
         }
         <span class="spacer"></span>
+        ${
+          this._dirty && !this._saving
+            ? html`<span class="unsaved">${l("wake_words.unsaved")}</span>`
+            : nothing
+        }
         ${
           wake.edited
             ? html`<wa-button
@@ -907,10 +945,14 @@ export class VoiceWakeWords extends LitElement {
     const l = this._localize;
     const spellings = this._draft.spellings ?? { added: [], removed: [] };
     const rivals = this._draft.rivals ?? { added: [], removed: [] };
-    const scored = this._inUse("spellings")[0];
+    const scored = this._scored;
+    const isScored = (text: string) =>
+      !!scored && normalized(text) === normalized(scored);
     const tags = (text: string) =>
-      scored && normalized(text) === normalized(scored)
-        ? html`<span class="tag">${l("wake_words.scored")}</span>`
+      isScored(text)
+        ? html`<span class="tag" title=${l("wake_words.scored_hint")}
+            >${l("wake_words.scored")}</span
+          >`
         : nothing;
     return html`<section>
       <h3>${l("wake_words.second_opinion")}</h3>
@@ -926,6 +968,7 @@ export class VoiceWakeWords extends LitElement {
             : this._removeSpelling(text),
         drop: (text) => this._removeSpelling(text),
         tags,
+        locked: isScored,
         addedFirst: false,
       })}
       ${this._renderAdd(
@@ -966,6 +1009,8 @@ export class VoiceWakeWords extends LitElement {
       toggle: (text: string, gone: boolean) => void;
       drop: (text: string) => void;
       tags?: (text: string) => unknown;
+      /** An entry that cannot be taken out. */
+      locked?: (text: string) => boolean;
       addedFirst: boolean;
     }
   ) {
@@ -974,6 +1019,11 @@ export class VoiceWakeWords extends LitElement {
     const known = new Set(shipped.map(normalized));
     const added = edit.added.filter((t) => !known.has(normalized(t)));
     const shippedChips = shipped.map((text) => {
+      if (actions.locked?.(text)) {
+        return html`<span class="chip scored"
+          ><span>${text}</span>${actions.tags?.(text)}</span
+        >`;
+      }
       const gone = removed.has(normalized(text));
       return html`<span class="chip ${gone ? "removed" : ""}"
         ><span>${text}</span>${gone ? nothing : actions.tags?.(text)}<button

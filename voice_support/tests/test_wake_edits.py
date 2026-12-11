@@ -164,9 +164,8 @@ async def test_the_page_checks_parakeets_words_before_saving(config_path, monkey
         for words in ("okay /n ˈæ b i/", "okay 2", "okay naбу"):
             with pytest.raises(ValueError, match="not written in letters a to z"):
                 await editor.set("okay_nabu", {"rivals": {"added": [words]}})
-        shipped = ctc_wake.WAKE_WORDS["okay_nabu"].spellings
-        with pytest.raises(ValueError, match="at least one spelling"):
-            await editor.set("okay_nabu", {"spellings": {"removed": list(shipped)}})
+        with pytest.raises(ValueError, match="'okay nabu' is the spelling the second opinion"):
+            await editor.set("okay_nabu", {"spellings": {"removed": ["Okay Nabu"]}})
         # A wake word with no second opinion has no words to edit.
         monkeypatch.delitem(ctc_wake.WAKE_WORDS, "okay_nabu")
         with pytest.raises(ValueError, match="no second opinion"):
@@ -372,15 +371,19 @@ def test_parakeets_words_follow_the_edit(monkeypatch):
     assert wake._ratios["okay_nabu"].phrase == "okay nabu"
     assert wake._ratios["okay_nabu"].rivals == shipped.rivals
 
-    spellings = ListEdit(added=("Okay  Nabbu",), removed=("okay nabu",))
+    spellings = ListEdit(added=("Okay  Nabbu",), removed=("ok nabu",))
     rivals = ListEdit(added=("okay jabber", "okay nabbu"), removed=("okay naruto",))
     wake.edit("okay_nabu", spellings, rivals)
     ratio = wake._ratios["okay_nabu"]
     assert ratio.trained
-    # The first spelling left is the one scored; every one of them places
-    # the end of the wake word.
-    assert ratio.phrase == "okay naboo"
-    assert wake.spellings("okay_nabu")[-1] == "okay nabbu"
+    # Every spelling places the end of the wake word.
+    assert wake.spellings("okay_nabu") == (
+        "okay nabu",
+        "okay naboo",
+        "ok naboo",
+        "okay now",
+        "okay nabbu",
+    )
     assert wake._placers["okay_nabu"].spellings == wake.spellings("okay_nabu")
     # A spelling of the wake word is never its own rival.
     assert "okay naruto" not in ratio.rivals
@@ -412,10 +415,13 @@ def test_placement_ends_the_phrase_no_earlier_than_kaldi(monkeypatch):
     assert (placed, spelled) == (pytest.approx(0.8 + KALDI_LEAD), "okay now")
 
 
-def test_a_wake_word_keeps_a_spelling(monkeypatch):
+def test_the_scored_spelling_stays(monkeypatch):
+    """Its thresholds were set for it, and with the rest taken out the next
+    would be "okay now", which the score must never be read as."""
     wake, shipped = _ctc(monkeypatch)
     wake.edit("okay_nabu", ListEdit(removed=shipped.spellings))
-    assert wake.spellings("okay_nabu") == shipped.spellings
+    assert wake.spellings("okay_nabu") == ("okay nabu",)
+    assert wake._ratios["okay_nabu"].phrase == "okay nabu"
 
 
 def test_parakeets_vocabulary_spells_every_letter():

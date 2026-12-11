@@ -236,7 +236,9 @@ way Parakeet's graphs for the wake word are rebuilt, about 10 ms on a
 desktop PC. A saved edit that no longer loads, after an update, leaves that
 wake word as shipped and the page shows why.
 
-The first spelling left is the one the second opinion scores, and every one
+The second opinion scores the first shipped spelling, which cannot be taken
+out (`edited_spellings`, and the editor refuses it): `threshold` and `veto`
+were set for it, and the next one left could be "okay now". Every spelling
 places the end of the wake word; one that is also a rival is no rival. A
 spelling may be only the start of the wake word ("okay now" of "okay
 na|bu"); voice-incubator marked those so as to end the phrase no earlier

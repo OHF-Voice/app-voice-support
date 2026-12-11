@@ -59,7 +59,8 @@ class WakeWordCtc:
     """How Parakeet writes it, for finding where it ends. Placement only --
     Kaldi has decided it was the wake word -- so these are the readings it
     prefers, not confusables. It has no word "nabu". The first is also the
-    phrase the second opinion scores.
+    phrase the second opinion scores, which a person cannot take out
+    (``edited_spellings``): ``threshold`` and ``veto`` were set for it.
 
     A spelling may be only the start of the wake word ("okay now" of "okay
     na|bu"). voice-incubator marked those, to end the phrase no earlier than
@@ -211,11 +212,13 @@ def check_spelling(text: str) -> str:
 
 
 def edited_spellings(wake: WakeWordCtc, edit: ListEdit) -> tuple[str, ...]:
-    """The wake word's spellings with a person's ``edit``: the first is the
-    one the second opinion scores. All of them taken out leaves them as
-    shipped, since the wake word must be spelled somehow."""
-    spellings = tuple(_normalized(s) for s in edit.apply(list(wake.spellings)))
-    return spellings or wake.spellings
+    """The wake word's spellings with a person's ``edit``. The first, the one
+    the second opinion scores, stays first whatever the edit says: its
+    thresholds were set for it, and the next one could be a spelling the
+    score must never be read as ("okay now", ``wake_ratio``)."""
+    scored = _normalized(wake.spellings[0])
+    edited = (_normalized(s) for s in edit.apply(list(wake.spellings)))
+    return (scored, *dict.fromkeys(s for s in edited if s != scored))
 
 
 def edited_rivals(

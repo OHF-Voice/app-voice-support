@@ -75,10 +75,11 @@ Under **Second opinion** are the words the second opinion listens for, with
 Parakeet, the speech model the app downloads:
 
 - **Spellings** are how it writes the wake word ("okay naboo" as well as
-  "okay nabu"). It scores the first one, marked **scored**, and uses all of
-  them to find where the wake word ends and your command starts. A spelling
-  can be just the start of the wake word, like "okay now"; your command
-  still starts after the whole wake word.
+  "okay nabu"). It scores the one marked **scored**, which cannot be taken
+  out, since its thresholds were set for that spelling. It uses all of them
+  to find where the wake word ends and your command starts. A spelling can
+  be just the start of the wake word, like "okay now"; your command still
+  starts after the whole wake word.
 - **Rivals** are near misses that keep a refusal standing. When the first
   check refuses a wake word, the second opinion can accept it after all,
   but not when a rival fits what was heard clearly better. Adding or
@@ -87,7 +88,8 @@ Parakeet, the speech model the app downloads:
 
 These are written in the letters a to z only, as Parakeet writes words.
 
-Nothing changes until you press **Save**. The app then rebuilds that wake
+What you add is shown in green and what you take out in red, struck
+through. Nothing changes until you press **Save**. The app then rebuilds that wake
 word and goes on checking with the old one until the new one is ready; a
 change to the spellings or rivals alone is in use at once. **Reset** puts
 the wake word back as it came.

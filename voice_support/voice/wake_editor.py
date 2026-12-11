@@ -280,8 +280,11 @@ class WakeEditor:
             # refused, rather than left out of its graphs without a word.
             for added in (*edit.spellings.added, *edit.rivals.added):
                 check_spelling(added)
-            if not edit.spellings.apply(list(ctc.spellings)):
-                raise ValueError("the wake word needs at least one spelling")
+            scored = ctc.spellings[0]
+            if normalize_text(scored) in {normalize_text(t) for t in edit.spellings.removed}:
+                raise ValueError(
+                    f"{scored!r} is the spelling the second opinion scores: it stays"
+                )
         try:
             await self.verifier.apply_edit(wake_id, edit)
         except ConfigError as err:
