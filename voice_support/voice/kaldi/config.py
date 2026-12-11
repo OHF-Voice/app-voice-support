@@ -646,7 +646,9 @@ def _load_wake_word(
 
     unused = set(overrides) - set(used)
     if unused:
-        _LOGGER.warning(
+        # A slip in the file; with an edit, the word of a confusable that
+        # was taken out.
+        (_LOGGER.debug if edit else _LOGGER.warning)(
             "Wake word %s: pronunciations for %s are not used by any phrase",
             wake_id,
             ", ".join(sorted(unused)),

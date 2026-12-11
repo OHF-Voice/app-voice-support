@@ -15,7 +15,7 @@ from typing import Any
 
 from .kaldi import ConfigError, ListEdit, WakeWordEdit, normalize_text
 from .kaldi.config import tokenize_phrase
-from .kaldi.lexicon import LexiconError, ModelLexicon
+from .kaldi.lexicon import ModelLexicon
 from .wake_kaldi import KaldiVerifier
 
 _LOGGER = logging.getLogger(__name__)
@@ -151,10 +151,17 @@ class WakeEditor:
         base = self.verifier.base_config.wake_words.get(wake_id)
         if base is None:
             raise KeyError(wake_id)
-        try:
-            return " ".join(self._lexicon(base.model).validate_pronunciation("", phonemes))
-        except LexiconError as err:
-            raise ValueError(str(err)) from err
+        # Said for the page: the lexicon's own message names a path inside
+        # the image.
+        split = phonemes.split()
+        if not split:
+            raise ValueError("no phonemes given")
+        known = self._lexicon(base.model).nonsilence_phones
+        unknown = list(dict.fromkeys(p for p in split if p not in known))
+        if unknown:
+            verb = "is not a phoneme" if len(unknown) == 1 else "are not phonemes"
+            raise ValueError(f"{' '.join(unknown)} {verb} of this wake word's model")
+        return " ".join(split)
 
     async def set(self, wake_id: str, raw_edit: Any) -> dict[str, Any]:
         """Edit ``wake_id``: the whole edit, as ``state()``'s ``edit``."""

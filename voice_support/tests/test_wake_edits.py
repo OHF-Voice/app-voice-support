@@ -179,6 +179,28 @@ def test_a_saved_edit_that_no_longer_loads_leaves_the_wake_word_as_shipped(confi
     assert texts == ["okay now", "okay nabby"]
 
 
+def test_the_page_checks_phonemes_without_naming_paths(config_path):
+    from types import SimpleNamespace
+
+    from voice.wake_editor import WakeEditor
+
+    verifier = SimpleNamespace(
+        base_config=load_config(config_path), subscribe_edits=lambda listener: None
+    )
+    editor = WakeEditor(verifier)
+    try:
+        assert editor.check_phonemes("okay_nabu", "  n ˈæ  b i ") == "n ˈæ b i"
+        with pytest.raises(ValueError, match="^ʒ is not a phoneme of this wake word's model$"):
+            editor.check_phonemes("okay_nabu", "n ʒ u ʒ")
+        # Silence is not something a word is said with.
+        with pytest.raises(ValueError, match="^SIL x are not phonemes"):
+            editor.check_phonemes("okay_nabu", "n SIL x")
+        with pytest.raises(ValueError, match="no phonemes"):
+            editor.check_phonemes("okay_nabu", " ")
+    finally:
+        editor.close()
+
+
 # -- Parakeet's rivals ------------------------------------------------------------
 
 

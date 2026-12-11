@@ -433,7 +433,7 @@ export class VoiceWakeWords extends LitElement {
           ? html`<wa-select
               label=${l("wake_words.choose")}
               .value=${wake?.id ?? ""}
-              ?disabled=${this._dirty || this._saving}
+              ?disabled=${this._dirty || this._saving || this._pending !== null}
               @change=${(event: Event) => {
                 const id = (event.target as HTMLSelectElement).value;
                 const next = state.wake_words.find((w) => w.id === id);
@@ -498,14 +498,14 @@ export class VoiceWakeWords extends LitElement {
         <wa-button
           appearance="outlined"
           size="small"
-          ?disabled=${busy || !this._dirty}
+          ?disabled=${busy || (!this._dirty && !this._pending)}
           @click=${() => this._discard()}
           >${l("wake_words.discard")}</wa-button
         >
         <wa-button
           variant="brand"
           size="small"
-          ?disabled=${busy || !this._dirty}
+          ?disabled=${busy || !this._dirty || this._pending !== null}
           @click=${() => void this._save()}
           >${l("wake_words.save")}</wa-button
         >
