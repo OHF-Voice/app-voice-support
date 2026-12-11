@@ -58,12 +58,13 @@ class WakeWordCtc:
     spellings: tuple[str, ...]
     """How Parakeet writes it, for finding where it ends. Placement only --
     Kaldi has decided it was the wake word -- so these are the readings it
-    prefers, not confusables. It has no word "nabu"."""
+    prefers, not confusables. It has no word "nabu". The first is also the
+    phrase the second opinion scores.
 
-    partial: tuple[str, ...] = ()
-    """Spellings that may be only the start of the wake word's last word
-    ("okay now" of "okay na|bu"): there the end is the later of where they
-    end and where Kaldi ended the phrase."""
+    A spelling may be only the start of the wake word ("okay now" of "okay
+    na|bu"). voice-incubator marked those, to end the phrase no earlier than
+    Kaldi did; here placement never ends it before Kaldi's end anyway
+    (``KALDI_LEAD``), so there is nothing to mark."""
 
     threshold: float | None = None
     """The second opinion's (``wake_ratio``) at the balanced sensitivity;
@@ -104,7 +105,6 @@ fewer misses' up with it lets through false wakes scored 1.78 and 1.80."""
 WAKE_WORDS: dict[str, WakeWordCtc] = {
     "okay_nabu": WakeWordCtc(
         spellings=("okay nabu", "okay naboo", "ok nabu", "ok naboo", "okay now"),
-        partial=("okay now",),
         # 1.3 in voice-incubator, 1.2 here until `confusable` refusals were
         # overturned too and the veto came. Against 1,868 real wake words
         # (Voice PE NS and AEC taps, people and Wake Word Collective and TTS
@@ -404,10 +404,8 @@ class CtcWake:
         (engine.py ``_place``), then never before Kaldi's end plus
         ``KALDI_LEAD``.
         """
-        placer = self._placers[wake_id]
-        wake = self.wake_words[wake_id]
         return await asyncio.to_thread(
-            self._place, placer, wake, encoded, offset, kaldi_end
+            self._place, self._placers[wake_id], encoded, offset, kaldi_end
         )
 
     async def _in_thread[T](self, stage: str, function: Callable[..., T], *args: Any) -> T:
@@ -449,7 +447,6 @@ class CtcWake:
     @staticmethod
     def _place(
         placer: WakeVerifier,
-        wake: WakeWordCtc,
         encoded: Encoded,
         offset: float,
         kaldi_end: float,
@@ -459,8 +456,6 @@ class CtcWake:
         found = placer.verify_log_probs(log_probs, frame_seconds, max_end=bound)
         end = int((kaldi_end - offset) / frame_seconds) - 1
         if found.phrase is not None:
-            end = (
-                max(found.end, end) if found.phrase in wake.partial else found.end
-            )
+            end = found.end
         placed = offset + (end + 1) * frame_seconds
         return max(placed, kaldi_end + KALDI_LEAD), found.phrase

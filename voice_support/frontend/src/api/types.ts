@@ -101,16 +101,11 @@ export interface ConfusableView {
   removed: boolean;
 }
 
-/** How Parakeet spells a wake word: the first one in use is the one its
- * second opinion scores; all of them place where the wake word ends. */
-export interface SpellingView extends ConfusableView {
-  /** May be only the start of the wake word ("okay now" of "okay nabu"). */
-  partial: boolean;
-}
-
 /** The words of Parakeet's second opinion on a wake word. */
 export interface SecondOpinionView {
-  spellings: SpellingView[];
+  /** How Parakeet spells the wake word: the first one in use is the one
+   * its second opinion scores; all of them place where the wake word ends. */
+  spellings: ConfusableView[];
   /** Near misses that keep a refusal the score alone would overturn. */
   rivals: ConfusableView[];
 }

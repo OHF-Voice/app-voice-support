@@ -139,12 +139,8 @@ class WakeEditor:
         ctc = CTC_WAKE_WORDS.get(wake_id)
         second_opinion = None
         if ctc is not None:
-            partial = set(ctc.partial)
             second_opinion = {
-                "spellings": [
-                    {**entry, "partial": entry["text"] in partial}
-                    for entry in _listed(list(ctc.spellings), whole.spellings)
-                ],
+                "spellings": _listed(list(ctc.spellings), whole.spellings),
                 "rivals": _listed(list(ctc.rivals), whole.rivals),
             }
         return {

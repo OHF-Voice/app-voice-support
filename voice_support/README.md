@@ -237,7 +237,11 @@ desktop PC. A saved edit that no longer loads, after an update, leaves that
 wake word as shipped and the page shows why.
 
 The first spelling left is the one the second opinion scores, and every one
-places the end of the wake word; one that is also a rival is no rival. The
+places the end of the wake word; one that is also a rival is no rival. A
+spelling may be only the start of the wake word ("okay now" of "okay
+na|bu"); voice-incubator marked those so as to end the phrase no earlier
+than Kaldi did, which placement here never does anyway (`KALDI_LEAD`), so
+the mark is gone. The
 page keeps the rivals in step with the confusables: one added there is
 added as a rival too, unless it is a spelling or written in `/ipa/`, and
 one taken out is taken out of the rivals. A shipped confusable put back

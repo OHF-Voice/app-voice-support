@@ -269,9 +269,16 @@ export class VoiceWakeWords extends LitElement {
         font-size: var(--wa-font-size-s);
         font-weight: var(--wa-font-weight-semibold);
       }
+      /* Set apart from the spelling: a space before it is dropped in the
+         chip's flex row. */
       .tag {
+        margin-inline-start: var(--wa-space-xs);
+        padding: 0 var(--wa-space-2xs);
+        border: var(--wa-border-width-s) solid var(--wa-color-surface-border);
+        border-radius: var(--wa-border-radius-pill);
         color: var(--wa-color-text-quiet);
         font-size: var(--wa-font-size-2xs);
+        line-height: 1.6;
       }
     `,
   ];
@@ -901,19 +908,10 @@ export class VoiceWakeWords extends LitElement {
     const spellings = this._draft.spellings ?? { added: [], removed: [] };
     const rivals = this._draft.rivals ?? { added: [], removed: [] };
     const scored = this._inUse("spellings")[0];
-    const partial = new Set(
-      opinion.spellings.filter((s) => s.partial).map((s) => normalized(s.text))
-    );
     const tags = (text: string) =>
-      html`${
-        scored && normalized(text) === normalized(scored)
-          ? html` <span class="tag">${l("wake_words.scored")}</span>`
-          : nothing
-      }${
-        partial.has(normalized(text))
-          ? html` <span class="tag">${l("wake_words.partial")}</span>`
-          : nothing
-      }`;
+      scored && normalized(text) === normalized(scored)
+        ? html`<span class="tag">${l("wake_words.scored")}</span>`
+        : nothing;
     return html`<section>
       <h3>${l("wake_words.second_opinion")}</h3>
       <p class="hint">${l("wake_words.second_opinion_intro")}</p>

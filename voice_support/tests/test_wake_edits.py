@@ -203,7 +203,6 @@ def test_the_page_shows_parakeets_words_as_shipped_and_as_edited(config_path):
     spellings = wake["second_opinion"]["spellings"]
     assert [s["text"] for s in spellings] == [*shipped.spellings, "okay nabbu"]
     assert [s["text"] for s in spellings if s["removed"]] == ["ok nabu"]
-    assert [s["text"] for s in spellings if s["partial"]] == ["okay now"]
     rivals = wake["second_opinion"]["rivals"]
     assert rivals[-1] == {"text": "okay nobby", "shipped": False, "removed": False}
     assert [r["text"] for r in rivals if r["removed"]] == ["okay naruto"]
@@ -395,6 +394,22 @@ def test_parakeets_words_follow_the_edit(monkeypatch):
     wake.edit("okay_nabu")
     assert wake._ratios["okay_nabu"].phrase == "okay nabu"
     assert wake._ratios["okay_nabu"].rivals == shipped.rivals
+
+
+def test_placement_ends_the_phrase_no_earlier_than_kaldi(monkeypatch):
+    """Why no spelling is marked as only the start of the wake word: "okay
+    now" found ending inside "okay na|bu" still places the command after
+    Kaldi's end of the phrase."""
+    from voice.ctc_wake import KALDI_LEAD, CtcWake, Encoded
+
+    class Placing:
+        def verify_log_probs(self, log_probs, frame_seconds, max_end):
+            return SimpleNamespace(phrase="okay now", end=9)
+
+    placed, spelled = CtcWake._place(
+        Placing(), Encoded(log_probs=None, frame_seconds=0.04), 0.0, 0.8
+    )
+    assert (placed, spelled) == (pytest.approx(0.8 + KALDI_LEAD), "okay now")
 
 
 def test_a_wake_word_keeps_a_spelling(monkeypatch):
