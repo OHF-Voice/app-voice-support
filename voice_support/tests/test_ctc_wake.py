@@ -16,6 +16,7 @@ from types import SimpleNamespace
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from voice import ctc_wake  # noqa: E402
+from voice.wake_ratio import RIVAL_MARGIN, WakeRatio  # noqa: E402
 
 THREAD_SECONDS = 0.3
 
@@ -170,3 +171,84 @@ async def test_the_sensitivity_moves_the_veto_but_not_the_any_limit():
 
 async def test_a_wake_word_without_a_veto_gets_none():
     assert await scored(3.0, "hey_mycroft").veto("hey_mycroft", 0.1, ENCODED) is None
+
+
+class RivalRatio:
+    """A second opinion whose every window scores ``score``, with the
+    closest rival ``rival_margin`` ahead, judged by the real rule."""
+
+    rival_margin = RIVAL_MARGIN
+    kept_by = WakeRatio.kept_by
+
+    def __init__(self, score, rival_margin):
+        self.score = score
+        self.margin = rival_margin
+
+    def judge_log_probs(self, log_probs, rivals=True, threshold=None):
+        if self.score is None:
+            return ctc_wake.RatioVerdict(False)
+        kept_by = self.kept_by(self.score, self.margin, 1.1 if threshold is None else threshold)
+        return ctc_wake.RatioVerdict(
+            kept_by is None, self.score, "okay natalie", self.margin, kept_by
+        )
+
+
+async def live(wake, wake_id, rejected_by, margin, sensitivity):
+    """What ``wake_kaldi._judged`` makes of one Kaldi result: whether it is
+    accepted, and the detail it keeps."""
+    detail = {"accepted": rejected_by is None, "rejected_by": rejected_by,
+              "confusable_margin": margin, "error": None}
+    if rejected_by is None:
+        if not wake.vetoes(wake_id):
+            return True, detail
+        veto = await wake.veto(wake_id, margin, ENCODED, sensitivity)
+        if veto is not None:
+            detail["second_opinion"] = {"vetoed": veto.overturned, "score": veto.score,
+                                        "rival": veto.rival, "rival_margin": veto.rival_margin}
+        return not (veto is not None and veto.overturned), detail
+    if rejected_by not in wake.overrides(wake_id):
+        return False, detail
+    opinion = await wake.second_opinion(wake_id, rejected_by, ENCODED, sensitivity)
+    detail["second_opinion"] = {"overturned": opinion.overturned, "score": opinion.score,
+                                "rival": opinion.rival, "rival_margin": opinion.rival_margin}
+    return opinion.overturned, detail
+
+
+async def test_a_kept_verdict_is_judged_again_as_it_would_have_been():
+    from voice.verify import BALANCED, SENSITIVITIES
+
+    checked = 0
+    for wake_id in ("okay_nabu", "hey_jarvis"):
+        for score in (None, 0.8, 0.95, 1.05, 1.15, 1.25, 1.35, 1.45, 1.6, 1.67, 1.69, 1.72, 1.9, 2.1):
+            for rival_margin in (None, -0.2, 0.25, 0.35):
+                for margin in (None, -0.1, 0.0, 0.029, 0.03, 0.2):
+                    for rejected_by in (None, "last", "prefix", "confusable", "short"):
+                        wake = scored(0.0, wake_id)
+                        wake._ratios = {wake_id: RivalRatio(score, rival_margin)}
+                        _, detail = await live(wake, wake_id, rejected_by, margin, BALANCED)
+                        for sensitivity in SENSITIVITIES:
+                            accepted, _ = await live(wake, wake_id, rejected_by, margin, sensitivity)
+                            assert wake.judged_at(wake_id, detail, sensitivity) is accepted, (
+                                wake_id, score, rival_margin, margin, rejected_by, sensitivity)
+                            checked += 1
+    assert checked > 10000
+
+
+def test_a_verdict_kept_without_its_score_cannot_be_judged_again():
+    from voice.verify import FEWER_MISSES
+
+    wake = scored(1.0)
+    # From before the veto, and before confusable refusals were scored
+    assert wake.judged_at("okay_nabu", {"accepted": True, "confusable_margin": 0.0}, FEWER_MISSES) is None
+    assert wake.judged_at("okay_nabu", {"accepted": False, "rejected_by": "confusable"}, FEWER_MISSES) is None
+    # Never scored, and never would be: Kaldi's verdict at every sensitivity
+    assert wake.judged_at("okay_nabu", {"accepted": False, "rejected_by": "short"}, FEWER_MISSES) is False
+    mycroft = scored(1.0, "hey_mycroft")
+    assert mycroft.judged_at("hey_mycroft", {"accepted": True}, FEWER_MISSES) is True
+    assert mycroft.judged_at("hey_mycroft", {"accepted": False, "rejected_by": "confusable"}, FEWER_MISSES) is False
+    # Not a Kaldi verdict, or one that failed
+    assert wake.judged_at("okay_nabu", {}, FEWER_MISSES) is None
+    assert wake.judged_at("okay_nabu", {"accepted": False, "error": "decode failed"}, FEWER_MISSES) is None
+    # No second opinion for it at all: no sensitivity either
+    assert ctc_wake.CtcWake(model=None, wake_words={}).judged_at(
+        "okay_nabu", {"accepted": False, "rejected_by": "last"}, FEWER_MISSES) is False

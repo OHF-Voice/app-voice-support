@@ -368,6 +368,22 @@ word, and hand the lot to whoever is tuning the verifier. It is
   tagged as not is a _false wake_. A run another satellite answered before
   it was decoded, or one accepted because verifying failed, has no verdict
   to hold a tag against.
+- **A sensitivity from the tags.** `wake_debug/suggest` judges every tagged
+  recording again at each sensitivity, from what its verdict kept: Kaldi's
+  result, and the score and rival margin behind a second opinion or a veto
+  (`Verifier.judged_at`, by `ctc_wake`'s own limits, so the two cannot drift
+  apart). Nothing is decoded again, so it is instant, and exact for a
+  recording kept by this version: on the 258 clips of the wake audio suite,
+  replayed at each sensitivity, it agreed with all 774 verdicts. A recording
+  whose verdict kept too little (from before the veto, or before
+  `confusable` refusals were scored; never decoded) is counted as skipped.
+  A wake word several satellites heard counts once, accepted if any would
+  have been. The page suggests the sensitivity with the most right when it
+  beats the one in use by at least 2 (`SUGGEST_MIN_GAIN`), with at least 5
+  of each tag (`SUGGEST_MIN_EACH`), so that a household that tagged only its
+  misses is not sent to fewer misses for free. Edits to a wake word's
+  confusables or pronunciations change what Kaldi would say, which the kept
+  verdicts do not know.
 - **The archive.** `GET /api/wake_debug/archive.zip`, or `?tagged=1` for the
   tagged ones, is a zip streamed as it is written, with no copy on disk:
   `audio/<id>.wav`, `metadata.json` (the app's version, verifier settings and

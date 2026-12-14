@@ -160,6 +160,15 @@ class Verifier(ABC):
         second opinion and a better boundary, for a verifier that uses
         them."""
 
+    def judged_at(
+        self, wake_id: str, detail: dict[str, Any], sensitivity: str
+    ) -> bool | None:
+        """Whether a verdict this verifier gave, from its ``detail``, would
+        have been an acceptance at ``sensitivity`` -- without hearing the
+        audio again. None when that cannot be told. The Debug page suggests a
+        sensitivity from this (``wake_debug.suggest_sensitivity``)."""
+        return None
+
     def describe(self) -> dict[str, Any]:
         """What this verifier is and how it is set up right now, kept with
         each recording in debug mode (``wake_debug.py``)."""

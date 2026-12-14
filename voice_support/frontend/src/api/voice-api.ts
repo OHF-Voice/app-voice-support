@@ -21,6 +21,7 @@ import type {
   LookedUpWord,
   ServerInfoMessage,
   Sensitivity,
+  SensitivitySuggestion,
   SettingsState,
   SubscriptionCallback,
   Tag,
@@ -195,6 +196,12 @@ export class VoiceApi {
 
   clearRecordings(): Promise<string[]> {
     return this.sendCommand<string[]>("wake_debug/clear");
+  }
+
+  /** Per wake word, what its tagged recordings would have come to at each
+   * sensitivity, and the one to use. */
+  suggestSensitivity(): Promise<SensitivitySuggestion[]> {
+    return this.sendCommand<SensitivitySuggestion[]>("wake_debug/suggest");
   }
 
   // ------------------------------------------------------------------

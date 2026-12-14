@@ -61,6 +61,35 @@ export interface WakeWordSensitivity {
   sensitivity: Sensitivity | null;
 }
 
+/** What one sensitivity would have made of the tagged recordings. */
+export interface SensitivityOutcome {
+  right: number;
+  false_wakes: number;
+  missed: number;
+}
+
+/** One wake word's tagged recordings, judged again at each sensitivity from
+ * the scores kept with them (``wake_debug.suggest_sensitivity``). A wake word
+ * several satellites heard counts once. */
+export interface SensitivitySuggestion {
+  wake_word_id: string;
+  phrase: string;
+  tagged: number;
+  /** Of ``tagged``, those whose verdict could be judged again. */
+  checked: number;
+  /** Kept by an older version, or never decoded. */
+  skipped: number;
+  /** Of ``checked``, tagged ``wake_word``. */
+  wake_words: number;
+  not_wake_words: number;
+  current: Sensitivity;
+  steps: Record<Sensitivity, SensitivityOutcome>;
+  /** Another sensitivity that gets clearly more right; ``null`` for none. */
+  suggested: Sensitivity | null;
+  /** Of each tag, the fewest a suggestion is made from. */
+  min_each: number;
+}
+
 export interface SettingsState {
   /** The app's: every wake word's but one given its own. */
   sensitivity: Sensitivity;

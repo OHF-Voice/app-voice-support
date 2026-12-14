@@ -33,6 +33,15 @@
   carries the changes beside `wake.yaml`.
 - A wake word can have a **sensitivity of its own**, under **Each wake
   word** on the **Settings** page; the others keep the app's.
+- **Sensitivity from your tags** on the **Debug** page: once you have
+  tagged recordings, it shows how many each sensitivity would have got
+  right, and suggests another when it gets at least two more right than the
+  one in use, with a button to use it. It works the recordings out again
+  from the scores kept with them, so it is instant and exact: on 258 tagged
+  recordings replayed at every sensitivity, it agreed with all 774 replays.
+  Of the households in them, it suggests **Fewer false wakes** for one
+  (16 of 24 right instead of 12) and **Fewer misses** for another (31 of 43
+  instead of 26), and leaves three as they are.
 
 ## 0.3.1
 

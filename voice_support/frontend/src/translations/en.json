@@ -105,6 +105,20 @@
     "nothing_matches": "No recording matches these filters.",
     "show_more": "Show {count} more"
   },
+  "suggest": {
+    "heading": "Sensitivity from your tags",
+    "intro": "What each sensitivity would have done with the recordings you tagged, worked out again from the scores Voice Support kept with them. Your household's voices and rooms count here, not anyone else's.",
+    "sensitivity": "Sensitivity",
+    "right": "Right",
+    "false_wakes": "False wakes",
+    "missed": "Missed",
+    "in_use": "in use",
+    "suggested": "{name} would have got {right} of {total} right: {more} more than {current}.",
+    "use": "Use {name}",
+    "keep": "No other sensitivity gets clearly more of them right than {current}.",
+    "need_more": "Tag at least {min} wake words and {min} recordings that weren't, for a suggestion. So far: {wake_words} and {not_wake_words}.",
+    "skipped": "{count, plural, one {# tagged recording can't} other {# tagged recordings can't}} be worked out again: kept by an older version, or never checked because another satellite answered."
+  },
   "summary": {
     "accepted": "{count} accepted",
     "rejected": "{count} rejected",

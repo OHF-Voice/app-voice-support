@@ -31,7 +31,7 @@ from typing import TYPE_CHECKING, Any
 from aiohttp import WSMsgType, web
 
 from ..settings import Settings
-from ..wake_debug import WakeDebug, WakeDebugError
+from ..wake_debug import WakeDebug, WakeDebugError, suggest_sensitivity
 
 if TYPE_CHECKING:
     from ..wake_editor import WakeEditor
@@ -407,6 +407,17 @@ async def _clear(app: web.Application, args: dict[str, Any]) -> list[str]:
     return await app[WAKE_DEBUG].clear()
 
 
+async def _suggest(app: web.Application, args: dict[str, Any]) -> list[dict[str, Any]]:
+    """Per wake word, what its tagged recordings would have come to at each
+    sensitivity, and the one to use (``wake_debug.suggest_sensitivity``)."""
+    settings = app[SETTINGS]
+    if settings is None:
+        raise KeyError("this app has no settings")
+    return suggest_sensitivity(
+        app[WAKE_DEBUG].recordings(tagged_only=True), settings.verifier
+    )
+
+
 async def _sensitivity(app: web.Application, args: dict[str, Any]) -> dict[str, Any]:
     """The app's sensitivity; with ``wake_word``, that wake word's own, where
     a null sensitivity gives it the app's again."""
@@ -459,6 +470,7 @@ COMMANDS: dict[str, Handler] = {
     "wake_debug/tag": _tag,
     "wake_debug/delete": _delete,
     "wake_debug/clear": _clear,
+    "wake_debug/suggest": _suggest,
     "settings/sensitivity": _sensitivity,
     "wake_words/lookup": _lookup,
     "wake_words/check_phonemes": _check_phonemes,

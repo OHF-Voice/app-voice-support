@@ -44,9 +44,10 @@ choose a **Wake word sensitivity**:
 
 It changes only close calls: a wake word said clearly is accepted at every
 setting, and talk that sounds nothing like it is rejected at every setting.
-It applies to all your satellites at once, from the next wake word on. If
-neither direction helps, keep what your satellites hear (below) and send it
-to us.
+It applies to all your satellites at once, from the next wake word on. Not
+sure which? Keep and tag what your satellites hear (below), and the
+**Debug** page suggests one. If neither direction helps, send the
+recordings to us.
 
 If only one wake word is the trouble, give it a sensitivity of its own under
 **Each wake word**; the others keep the one above. The steps were measured
@@ -124,6 +125,15 @@ the satellite that answered; open it to listen to the others. Tagging the row
 tags all of them. Each of the others says **Answered elsewhere**: it went
 back to sleep because a satellite that heard you better answered, which is
 how it should be.
+
+Once you have tagged some, **Sensitivity from your tags** shows what each
+wake word sensitivity would have done with them: how many it gets right,
+how many false wakes it lets through and how many wake words it misses. When
+another sensitivity gets at least two more of them right than the one you
+use, it says so, and **Use** gives that wake word that sensitivity. It needs
+at least 5 recordings tagged **Wake word** and 5 tagged **Not it**: tag the
+ones it got right too, not only its mistakes, or it can't tell what a change
+would cost. Recordings kept before this version can't be counted.
 
 **Download** makes a zip of the recordings, all of them or only the ones you
 tagged, with your tags and everything the app knew about each. That zip is

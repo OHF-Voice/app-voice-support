@@ -50,7 +50,7 @@ from .protocol import (
     ms_to_bytes,
     normalize_wake_word,
 )
-from .verify import Verdict, Verifier
+from .verify import SENSITIVITIES, Verdict, Verifier
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -565,6 +565,110 @@ Each recording:
   word heard by several satellites, null when it was never compared.
 - `tag` -- `wake_word` or `not_wake_word` as tagged by a person, or null.
 """
+
+
+SUGGEST_MIN_EACH = 5
+"""Tagged wake words, and tagged recordings that were not, that a
+sensitivity is suggested from at the least: a household that tagged only
+its misses would otherwise be sent to fewer misses whatever it costs."""
+
+SUGGEST_MIN_GAIN = 2
+"""How many more of the tagged recordings a sensitivity must get right than
+the one in use before it is suggested. One is a coin toss."""
+
+
+def suggest_sensitivity(
+    recordings: list[dict[str, Any]], verifier: Verifier
+) -> list[dict[str, Any]]:
+    """For every wake word the tagged recordings are of: what the verifier
+    would have made of them at each sensitivity, judged again from the
+    scores kept with each verdict (``Verifier.judged_at``), and the
+    sensitivity to use, if another gets clearly more of them right.
+
+    A wake word several satellites heard counts once, as Home Assistant
+    heard it: accepted when any of them would have been. A recording whose
+    verdict kept too little to judge again -- one from an older version, or
+    never decoded because another satellite answered -- is left out and
+    counted in ``skipped``."""
+    names = {info.id: info.phrase or info.id for info in verifier.wake_words}
+    heard: dict[str, dict[str, dict[str, Any]]] = {}
+    for recording in recordings:
+        wake_id = recording.get("wake_word_id")
+        tag = recording.get("tag")
+        if tag not in TAGS or wake_id not in names:
+            continue
+        key = recording.get("utterance") or recording["id"]
+        found = heard.setdefault(wake_id, {}).setdefault(
+            key, {"tag": tag, "judged": None}
+        )
+        verdict = recording.get("verdict") or {}
+        detail = verdict.get("detail")
+        if not isinstance(detail, dict):
+            continue
+        judged = {s: verifier.judged_at(wake_id, detail, s) for s in SENSITIVITIES}
+        if any(accepted is None for accepted in judged.values()):
+            continue
+        if found["judged"] is None:
+            found["judged"] = judged
+        else:
+            found["judged"] = {s: found["judged"][s] or judged[s] for s in SENSITIVITIES}
+
+    report = []
+    for wake_id, utterances in sorted(heard.items()):
+        checked = [u for u in utterances.values() if u["judged"] is not None]
+        steps = {}
+        for sensitivity in SENSITIVITIES:
+            false_wakes = sum(
+                1 for u in checked if u["tag"] == "not_wake_word" and u["judged"][sensitivity]
+            )
+            missed = sum(
+                1 for u in checked if u["tag"] == "wake_word" and not u["judged"][sensitivity]
+            )
+            steps[sensitivity] = {
+                "right": len(checked) - false_wakes - missed,
+                "false_wakes": false_wakes,
+                "missed": missed,
+            }
+        wake_words = sum(1 for u in checked if u["tag"] == "wake_word")
+        current = verifier.sensitivity_for(wake_id)
+        report.append(
+            {
+                "wake_word_id": wake_id,
+                "phrase": names[wake_id],
+                "tagged": len(utterances),
+                "checked": len(checked),
+                "skipped": len(utterances) - len(checked),
+                "wake_words": wake_words,
+                "not_wake_words": len(checked) - wake_words,
+                "current": current,
+                "steps": steps,
+                "suggested": _suggested(steps, current, wake_words, len(checked) - wake_words),
+                "min_each": SUGGEST_MIN_EACH,
+            }
+        )
+    return report
+
+
+def _suggested(
+    steps: dict[str, dict[str, int]], current: str, wake_words: int, not_wake_words: int
+) -> str | None:
+    """The sensitivity that gets the most right, if that is clearly more
+    than the one in use; between two that tie, the nearer the one in use,
+    then the one with fewer false wakes."""
+    if min(wake_words, not_wake_words) < SUGGEST_MIN_EACH:
+        return None
+    order = list(SENSITIVITIES)
+    best = min(
+        order,
+        key=lambda s: (
+            -steps[s]["right"],
+            abs(order.index(s) - order.index(current)),
+            steps[s]["false_wakes"],
+        ),
+    )
+    if steps[best]["right"] - steps[current]["right"] < SUGGEST_MIN_GAIN:
+        return None
+    return best
 
 
 def _report(task: asyncio.Task[None]) -> None:

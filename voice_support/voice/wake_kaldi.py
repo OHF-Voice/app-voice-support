@@ -673,6 +673,13 @@ class KaldiVerifier(Verifier):
         self.ctc = ctc
         self._sync_ctc()
 
+    def judged_at(
+        self, wake_id: str, detail: dict[str, Any], sensitivity: str
+    ) -> bool | None:
+        if self.ctc is None:
+            return None
+        return self.ctc.judged_at(wake_id, detail, sensitivity)
+
     def describe(self) -> dict[str, Any]:
         return {
             "name": "kaldi",

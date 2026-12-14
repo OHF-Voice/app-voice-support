@@ -103,6 +103,26 @@ are uneven: balanced's sits above real wake words that reach 1.6, and moving
 fewer misses' up with it lets through false wakes scored 1.78 and 1.80."""
 
 
+def _overturn_limit(wake: WakeWordCtc, sensitivity: str) -> float | None:
+    """The score at or below which the second opinion overturns a refusal."""
+    if wake.threshold is None:
+        return None
+    return wake.threshold + SENSITIVITY_SHIFTS[sensitivity][0]
+
+
+def _veto_limit(wake: WakeWordCtc, margin: Any, sensitivity: str) -> float | None:
+    """The score above which an acceptance with Kaldi's confusable
+    ``margin`` is refused; None when it cannot be."""
+    limits = [] if wake.veto_any is None else [wake.veto_any]
+    if (
+        wake.veto is not None
+        and isinstance(margin, (int, float))
+        and margin >= VETO_MARGIN
+    ):
+        limits.append(wake.veto + SENSITIVITY_SHIFTS[sensitivity][1])
+    return min(limits) if limits else None
+
+
 WAKE_WORDS: dict[str, WakeWordCtc] = {
     "okay_nabu": WakeWordCtc(
         spellings=("okay nabu", "okay naboo", "ok nabu", "ok naboo", "okay now"),
@@ -362,9 +382,9 @@ class CtcWake:
         if ratio is None:
             return None
         wake = self.wake_words[wake_id]
-        if rejected_by not in wake.overrides or wake.threshold is None:
+        threshold = _overturn_limit(wake, sensitivity)
+        if rejected_by not in wake.overrides or threshold is None:
             return RatioVerdict(False)
-        threshold = wake.threshold + SENSITIVITY_SHIFTS[sensitivity][0]
         return await asyncio.to_thread(
             ratio.judge_log_probs, encoded.log_probs, True, threshold
         )
@@ -382,18 +402,60 @@ class CtcWake:
         wake = self.wake_words.get(wake_id)
         if ratio is None or wake is None:
             return None
-        limits = [] if wake.veto_any is None else [wake.veto_any]
-        if wake.veto is not None and margin is not None and margin >= VETO_MARGIN:
-            limits.append(wake.veto + SENSITIVITY_SHIFTS[sensitivity][1])
-        if not limits:
+        limit = _veto_limit(wake, margin, sensitivity)
+        if limit is None:
             return None
         judged = await asyncio.to_thread(ratio.judge_log_probs, encoded.log_probs)
         if judged.score is None:
             # Too short to hold the phrase: nothing to refuse it on.
             return RatioVerdict(False)
         return RatioVerdict(
-            judged.score > min(limits), judged.score, judged.rival, judged.rival_margin
+            judged.score > limit, judged.score, judged.rival, judged.rival_margin
         )
+
+    def judged_at(
+        self, wake_id: str, detail: dict[str, Any], sensitivity: str
+    ) -> bool | None:
+        """Whether a verdict the Kaldi verifier gave would have been an
+        acceptance at ``sensitivity``, from what it kept of it (``detail``:
+        Kaldi's result, and the score and rival behind a second opinion or a
+        veto) -- by the rules ``second_opinion`` and ``veto`` apply, without
+        hearing the audio again. None when it kept too little to tell: a
+        verdict from before the veto, or from before ``confusable`` refusals
+        were put to the score."""
+        kaldi = detail.get("accepted")
+        if not isinstance(kaldi, bool) or detail.get("error") is not None:
+            return None
+        wake = self.wake_words.get(wake_id)
+        ratio = self._ratios.get(wake_id)
+        if wake is None or ratio is None:
+            # No second opinion, so no sensitivity: Kaldi's verdict stands.
+            return kaldi
+        opinion = detail.get("second_opinion")
+        if not isinstance(opinion, dict):
+            opinion = None
+        score = None if opinion is None else opinion.get("score")
+        if kaldi:
+            if not self.vetoes(wake_id):
+                return True
+            margin = detail.get("confusable_margin")
+            if opinion is None or "vetoed" not in opinion:
+                # Nothing was scored: it could not have been vetoed, unless
+                # the verdict is older than the veto.
+                return None if _veto_limit(wake, margin, BALANCED) is not None else True
+            if score is None:
+                return True  # too short to hold the phrase
+            limit = _veto_limit(wake, margin, sensitivity)
+            return limit is None or score <= limit
+        rejected_by = detail.get("rejected_by")
+        threshold = _overturn_limit(wake, sensitivity)
+        if rejected_by not in wake.overrides or threshold is None:
+            return False
+        if opinion is None or "overturned" not in opinion:
+            return None
+        if score is None:
+            return False  # too short to hold the phrase
+        return ratio.kept_by(score, opinion.get("rival_margin"), threshold) is None
 
     async def place(
         self, wake_id: str, encoded: Encoded, offset: float, kaldi_end: float
