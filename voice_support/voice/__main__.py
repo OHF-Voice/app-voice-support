@@ -160,6 +160,16 @@ def main() -> None:
             " ingress proxy)"
         ),
     )
+    parser.add_argument(
+        "--pause-seconds",
+        type=float,
+        default=0.7,
+        help=(
+            "Tell Home Assistant the app is waiting for the command when"
+            " nobody has spoken this long after an accepted wake word, so that"
+            " it can ask for it (default: 0.7; 0 never tells it)"
+        ),
+    )
     parser.add_argument("--debug", action="store_true")
     args = parser.parse_args()
 
@@ -231,7 +241,13 @@ async def _run(args: argparse.Namespace) -> None:
     )
     await asyncio.to_thread(wake_debug.load)
 
-    app = build_app(verifier, NAME, __version__, wake_debug=wake_debug)
+    app = build_app(
+        verifier,
+        NAME,
+        __version__,
+        wake_debug=wake_debug,
+        pause_seconds=args.pause_seconds if args.pause_seconds > 0 else None,
+    )
     runner = web.AppRunner(app, access_log=None)
     await runner.setup()
     site = web.TCPSite(runner, args.host, args.port)
