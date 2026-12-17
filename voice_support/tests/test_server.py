@@ -5,6 +5,8 @@ import json
 import sys
 import time
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import numpy as np
 import pytest
@@ -14,6 +16,8 @@ from aiohttp.test_utils import TestServer
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from voice import priority, timing, vad  # noqa: E402
+from voice.kaldi.config import ServiceConfig  # noqa: E402
+from voice.kaldi.verify import VerifyResult  # noqa: E402
 from voice.protocol import (  # noqa: E402
     API_VERSION,
     RunStart,
@@ -25,6 +29,7 @@ from voice.protocol import (  # noqa: E402
 )
 from voice.server import build_app  # noqa: E402
 from voice.verify import MoreAudio, Verdict, Verifier  # noqa: E402
+from voice.wake_kaldi import KaldiVerifier  # noqa: E402
 
 WAKE_MS = 1000
 """How much of every run below the satellite calls the wake word."""
@@ -179,6 +184,38 @@ def test_a_confusable_rejection_names_what_was_heard(caplog):
     assert "okay nabu: rejected (confusable: 'naruto')" in caplog.text
 
 
+def test_an_acceptance_says_where_the_command_begins(caplog):
+    verifier = FakeVerifier([Verdict(accepted=True, wake_word_audio_ms=940)])
+    with caplog.at_level("INFO", logger="voice.server"):
+        run(_run(verifier))
+
+    assert f"; command from 940 ms (detection {WAKE_MS} ms)" in caplog.text
+
+
+def test_an_overturned_refusal_says_where_each_end_was(caplog):
+    """Where Kaldi and Parakeet put the end of the phrase, beside where
+    speech-to-text was told to start: a command that begins with the wake
+    word's tail can be told from the log."""
+    verifier = FakeVerifier(
+        [
+            Verdict(
+                accepted=True,
+                reason="overturned_last",
+                wake_word_audio_ms=700,
+                detail={"split_ms": 450, "placed_ms": 500, "placed_as": "okay nabu"},
+            )
+        ]
+    )
+    with caplog.at_level("INFO", logger="voice.server"):
+        run(_run(verifier))
+
+    assert (
+        "okay nabu: accepted (overturned_last)" in caplog.text
+        and f"; command from 700 ms (detection {WAKE_MS} ms, Kaldi's end 450 ms, "
+        "placed 500 ms as 'okay nabu')" in caplog.text
+    )
+
+
 async def test_overlapping_verifications_identify_each_satellite(caplog):
     """Two wake words at once, so neither waits on the other for its turn:
     the decoder is what they wait for."""
@@ -279,6 +316,35 @@ def test_a_wake_word_it_does_not_know_is_answered_at_once(caplog):
         },
     }
     assert not verifier.seen
+
+
+@pytest.mark.parametrize("phrase", ["Hey Tater", "hey_tater", "hey_tater_v10"])
+def test_advertised_kaldi_phrase_reaches_its_versioned_decoder(monkeypatch, tmp_path, phrase):
+    wake = SimpleNamespace(id="hey_tater_v10", phrase_text="Hey Tater")
+    config = ServiceConfig(
+        models={},
+        wake_words={wake.id: wake},
+        by_name={wake.id: wake, "hey_tater": wake},
+    )
+    monkeypatch.setattr("voice.wake_kaldi.load_config", lambda path: config)
+    verifier = KaldiVerifier(tmp_path / "wake.yaml")
+    verifier._decodes = {wake.id: None}
+    decode = AsyncMock(
+        return_value=VerifyResult(
+            wake_word_id=wake.id,
+            rejected_by="confusable",
+            confusable_words="hey taylor",
+        )
+    )
+    monkeypatch.setattr(verifier, "_decode", decode)
+
+    info = run(_info(verifier))
+    assert info["wake_words"] == [{"id": wake.id, "phrase": "Hey Tater"}]
+    events = run(_run(verifier, start=RunStart(wake_word_phrase=phrase, wake_word_audio_ms=WAKE_MS)))
+
+    assert events[0]["type"] == "wake-word-rejected"
+    assert events[0]["wake_word_output"]["reason"] == "confusable"
+    assert {call.args[0] for call in decode.await_args_list} == {wake.id}
 
 
 def test_a_run_with_no_wake_word_is_not_judged():

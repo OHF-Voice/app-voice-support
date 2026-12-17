@@ -2,26 +2,6 @@
 
 ## Unreleased
 
-- "Okay Nabu" is checked more closely. A wake word the first check refused
-  because it sounded more like "okay now" (or another near miss) now gets
-  the second opinion too, and the second opinion can now reject a wake word
-  the first check accepted when it is sure that was not it; the page says
-  **Second opinion rejected what Kaldi accepted**. Of 1,868 real wake words
-  recorded on Voice PEs, 91.9% are accepted instead of 87.7%. Of 787 made-up
-  near misses that the wake word detector fires on, 18 are accepted instead
-  of 21, and of 4,732 stretches of speech, music and television, 8 instead
-  of 39 (0.3.1 measured the same way as this release). Of 138 Okay Nabu
-  recordings people sent us, most because the app got them wrong, it now
-  gets 109 right instead of 97.
-- **Wake word sensitivity** on a new **Settings** page in Voice Support:
-  **Fewer false wakes**, **Balanced** (the default) or **Fewer misses**, for
-  a home where satellites wake up when nobody called them, or don't answer
-  often enough.
-  It moves only close calls. At fewer false wakes, 88.0% of real wake words
-  are accepted and 12 of the 787 near misses; at fewer misses, 95.0% and 37.
-  A recording's details say which sensitivity it was checked at.
-- Wake word debugging, **Keep wake word audio** and the recordings it kept,
-  moved to their own **Debug** page.
 - **Each wake word** on the **Settings** page: pick one to give it a
   **sensitivity of its own** (the others keep the app's), with the one its
   tagged recordings suggest, and to edit its **confusables**: take out a
@@ -41,6 +21,55 @@
   Of the households in them, it suggests **Fewer false wakes** for one
   (16 of 24 right instead of 12) and **Fewer misses** for another (31 of 43
   instead of 26), and leaves three as they are.
+
+## 0.4.0
+
+- "Okay Nabu" is checked more closely. A wake word the first check refused
+  because it sounded more like "okay now" (or another near miss) now gets
+  the second opinion too, and the second opinion can now reject a wake word
+  the first check accepted when it is sure that was not it; the page says
+  **Second opinion rejected what Kaldi accepted**. Of 1,868 real wake words
+  recorded on Voice PEs, 91.9% are accepted instead of 87.7%. Of 787 made-up
+  near misses that the wake word detector fires on, 18 are accepted instead
+  of 21, and of 4,732 stretches of speech, music and television, 8 instead
+  of 39 (0.3.1 measured the same way as this release). Of 138 Okay Nabu
+  recordings people sent us, most because the app got them wrong, it now
+  gets 109 right instead of 97.
+- "Hey Jarvis" gets the same two checks. The second opinion can now accept
+  a Hey Jarvis the first check refused because it sounded more like a near
+  miss ("hey travis"), and reject one the first check accepted when it is
+  sure that was not it. Of 120 Hey Jarvis recordings one household sent us,
+  116 are now right instead of 109. That household is all we have measured
+  Hey Jarvis on so far.
+- **Wake word sensitivity** on a new **Settings** page in Voice Support:
+  **Fewer false wakes**, **Balanced** (the default) or **Fewer misses**, for
+  a home where satellites wake up when nobody called them, or don't answer
+  often enough.
+  It moves only close calls. At fewer false wakes, 88.0% of real wake words
+  are accepted and 12 of the 787 near misses; at fewer misses, 95.0% and 37.
+  A recording's details say which sensitivity it was checked at.
+- Wake word debugging, **Keep wake word audio** and the recordings it kept,
+  moved to their own **Debug** page.
+- After a wake word the second opinion let through, speech-to-text no
+  longer starts inside the wake word and hears "Abu, turn on the light": it
+  starts no more than 0.3 s before the detection. Of 1,028 commands said
+  after such a wake word, 72.5% keep their first word intact instead of
+  70.8%, 11.7% start with a stray word instead of 13.0%, and 5.1% lose their
+  first word instead of 5.0%. Wake words Kaldi accepted are not affected.
+  The log now says where speech-to-text started.
+- The standalone image runs as a user other than root, and on a read-only
+  root filesystem (#40). On start it copied the speech model's settings into
+  the image whether they had changed or not, which a user other than root may
+  not do, so nothing was verified. It now writes only to `/data`, which is
+  writable by any user, and a temporary file for each check; with a read-only
+  root and nothing mounted at `/tmp`, that goes in `/data/tmp`.
+- A wake word whose verifier is named differently from what the satellite
+  says, such as a "Hey Tater" verified as `hey_tater_v10` in an image built
+  with its own wake words, is now checked rather than let through as unknown
+  (#38). The wake words the app ships with are not affected.
+- The app is built on Home Assistant's base image `trixie-2026.11.1`, whose
+  bashio 0.20.0 talks to the Supervisor over its socket when the Supervisor
+  offers one (#41). The standalone image is not affected.
 
 ## 0.3.1
 

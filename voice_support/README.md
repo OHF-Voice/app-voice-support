@@ -64,9 +64,10 @@ A refusal gets a second opinion from Parakeet's CTC head
 (`voice/wake_ratio.py`, from voice-incubator): how much worse "okay nabu"
 explains the pre-roll than ordinary speech does, per frame, with near misses
 as rivals. Below the wake word's threshold the refusal is overturned. For
-Hey Jarvis and Hey Mycroft only a `prefix` or `last` refusal is put to it;
-for Okay Nabu a `confusable` one is too, since Kaldi loses "nabu" to "now"
-on 90 of the 163 real wake words it refuses that way. With it, on the
+Hey Mycroft only a `prefix` or `last` refusal is put to it; for Okay Nabu
+and Hey Jarvis a `confusable` one is too, since Kaldi loses "nabu" to "now"
+on 90 of the 163 real wake words it refuses that way, and refused 3 of one
+household's 52 Hey Jarvis as confusables that Parakeet scored 0.06-0.22. With it, on the
 office-multicap corpus, 91% of those wake words were verified, the child's
 88%.
 
@@ -75,7 +76,10 @@ An Okay Nabu that Kaldi accepts is put to Parakeet as well, which refuses it
 found a confusable that explains it at least 0.03 per frame better than the
 wake phrase, short of the 0.1 that refuses it (`voice/ctc_wake.py`). Most
 real wake words are clear of that margin; most near misses Kaldi accepts are
-not.
+not. A Hey Jarvis that Kaldi accepts is refused above 2.0 only: that
+household's 3 false wakes scored 2.13-2.71, its real wake words Kaldi
+accepted 1.38 at most. There is no Hey Jarvis corpus to check that against
+yet.
 
 The thresholds move with the sensitivity a person picks on the app's page
 (`voice/settings.py`, stored in `<data>/settings.json`). Measured on 1,868
@@ -160,6 +164,26 @@ cut, of commands after accepted wake words:
 | the detection    | 77%               | 16%             | 7%                 |
 | Kaldi's end      | 77%               | 11%             | 12%                |
 | placed (default) | 81%               | 12%             | 7%                 |
+
+After a refusal the second opinion overturned, Kaldi's end is from the
+alignment it refused, which can end inside the wake word, and Parakeet's
+placement can follow it there: speech-to-text heard "Abu, turn on the
+light". So after such a refusal it never starts more than 0.3 s before the
+detection. Measured the same way, on 1,028 commands said after an "Okay
+Nabu" that was overturned at balanced (office recordings of four speakers,
+each run through the verifier as the app runs it):
+
+| cut                                | first word intact | first word lost | a stray word first |
+| ---------------------------------- | ----------------- | --------------- | ------------------ |
+| placed                             | 70.8%             | 5.0%            | 13.0%              |
+| placed, at most 0.3 s before (now) | 72.5%             | 5.1%            | 11.7%              |
+| placed, at most 0.2 s before       | 72.6%             | 5.6%            | 11.2%              |
+
+It moves 12% of those boundaries (17% after `last`, 9% after `prefix`, 2%
+after `confusable`). A wake word Kaldi accepted keeps its placement: the
+same floor would move 14 of 1,903 and gain nothing. The info log says where
+speech-to-text started, beside the detection, and after an overturned
+refusal also Kaldi's and Parakeet's ends.
 
 `--split kaldi` and `--split none` send the others.
 
@@ -479,6 +503,14 @@ cd frontend && corepack pnpm dev    # http://localhost:5173
 
 The standalone image serves the page the same way: pass `--ui-port`, publish
 the port, and mount a volume at `/data` to keep what it records.
+
+The standalone image runs as any user (`user: 3000:3000` in Compose,
+`runAsUser` in Kubernetes). It writes only to `/data`, which a new named
+volume starts out writable by everyone; a bind mount or a Kubernetes volume
+has to be writable by that user (`fsGroup`). It also writes a temporary WAV
+file for every wake word it checks, so on a read-only root
+(`read_only: true`, `readOnlyRootFilesystem: true`) mount a tmpfs at `/tmp`
+too. Without one it falls back to `/data/tmp`.
 
 For a development tree, `local/wake-kaldi-tools` and `local/wake-kaldi-models`
 can be symlinks into a wyoming-wake-kaldi checkout rather than copies.

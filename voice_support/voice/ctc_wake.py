@@ -170,10 +170,21 @@ WAKE_WORDS: dict[str, WakeWordCtc] = {
             )
         ),
     ),
-    # voice-incubator's, not measured here.
+    # The threshold is voice-incubator's. The rest is from one household's
+    # 120 tagged recordings (52 wake words, 68 not), the only Hey Jarvis
+    # measured here: there is no corpus like Okay Nabu's. Kaldi accepted its
+    # 3 false wakes ("jar", "jars", "guys") and Parakeet scored them 2.13-2.71,
+    # against 1.38 at most for the real wake words Kaldi accepted. Kaldi
+    # refused 3 real wake words as confusables that Parakeet scored 0.06-0.22;
+    # the closest not-wake-word it refused that way scored 1.07, so fewer
+    # misses (1.2) lets that one through. 110 of the 120 right before, 116
+    # with both. Of 33 synthesized "hey jarvis" Kaldi accepted, Parakeet
+    # scored 3 above 2.0.
     "hey_jarvis": WakeWordCtc(
         spellings=("hey jarvis", "hi jarvis", "hey jervis", "a jarvis"),
         threshold=1.0,
+        overrides=OVERRIDABLE | {"confusable"},
+        veto_any=2.0,
     ),
     "hey_mycroft": WakeWordCtc(
         spellings=(

@@ -114,10 +114,29 @@ def test_okay_nabu_lets_parakeet_overturn_a_confusable_and_veto():
     assert scored(0.5).vetoes("okay_nabu")
 
 
-def test_other_wake_words_keep_kaldi_confusables_and_have_no_veto():
-    for wake_id in ("hey_jarvis", "hey_mycroft"):
-        assert scored(0.5, wake_id).overrides(wake_id) == {"last", "prefix"}
-        assert not scored(0.5, wake_id).vetoes(wake_id)
+def test_hey_jarvis_lets_parakeet_overturn_a_confusable_and_veto():
+    assert scored(0.5, "hey_jarvis").overrides("hey_jarvis") == {"last", "prefix", "confusable"}
+    assert scored(0.5, "hey_jarvis").vetoes("hey_jarvis")
+
+
+def test_hey_mycroft_keeps_kaldi_confusables_and_has_no_veto():
+    assert scored(0.5, "hey_mycroft").overrides("hey_mycroft") == {"last", "prefix"}
+    assert not scored(0.5, "hey_mycroft").vetoes("hey_mycroft")
+
+
+async def test_hey_jarvis_vetoes_only_above_its_any_limit():
+    # Its false wakes scored 2.13-2.71; the real wake words Kaldi accepted, 1.38 at most
+    assert (await scored(2.13, "hey_jarvis").veto("hey_jarvis", 0.06, ENCODED)).overturned
+    assert (await scored(2.13, "hey_jarvis").veto("hey_jarvis", None, ENCODED)).overturned
+    assert not (await scored(1.9, "hey_jarvis").veto("hey_jarvis", 0.06, ENCODED)).overturned
+    assert not (await scored(1.38, "hey_jarvis").veto("hey_jarvis", 0.0, ENCODED)).overturned
+
+
+async def test_hey_jarvis_overturns_a_confusable_below_its_threshold():
+    # Real wake words Kaldi refused as confusables scored 0.06-0.22; the
+    # closest not-wake-word 1.07, over balanced's 1.0
+    assert (await scored(0.22, "hey_jarvis").second_opinion("hey_jarvis", "confusable", ENCODED)).overturned
+    assert not (await scored(1.07, "hey_jarvis").second_opinion("hey_jarvis", "confusable", ENCODED)).overturned
 
 
 def test_without_a_second_opinion_nothing_is_overturned_or_vetoed():

@@ -57,7 +57,8 @@ def prepare_model(model_id: str, data_dir: Path, work_dir: Path) -> PreparedMode
             raise FileNotFoundError(f"Model {model_id!r} is incomplete: {path}")
 
     out_conf_dir = Path(work_dir).absolute() / model_id / "online_conf"
-    out_conf_dir.mkdir(parents=True, exist_ok=True)
+    if not out_conf_dir.is_dir():
+        out_conf_dir.mkdir(parents=True)
 
     online_dir = model_dir / "online"
     for conf_file in sorted(source_conf_dir.glob("*.conf")):
@@ -69,10 +70,12 @@ def prepare_model(model_id: str, data_dir: Path, work_dir: Path) -> PreparedMode
         )
         _write_if_changed(target, rewritten + "\n")
 
-    # Non-.conf siblings (e.g. splice_opts) are copied verbatim.
+    # Non-.conf siblings (e.g. splice_opts) are copied verbatim, and like the
+    # .conf files only when they differ: the image ships them ready, and its
+    # tree is not writable to a non-root user or on a read-only root.
     for other in sorted(source_conf_dir.iterdir()):
         if other.is_file() and other.suffix != ".conf":
-            shutil.copy(other, out_conf_dir / other.name)
+            _copy_if_changed(other, out_conf_dir / other.name)
 
     online_conf = out_conf_dir / "online.conf"
     if not online_conf.is_file():
@@ -108,6 +111,15 @@ def _rewrite_line(line: str, online_dir: Path, out_conf_dir: Path) -> str:
         new_value = online_dir / relative
 
     return f"{option}={new_value}"
+
+
+def _copy_if_changed(source: Path, target: Path) -> None:
+    try:
+        if target.read_bytes() == source.read_bytes():
+            return
+    except OSError:
+        pass
+    shutil.copy(source, target)
 
 
 def _write_if_changed(path: Path, text: str) -> None:
