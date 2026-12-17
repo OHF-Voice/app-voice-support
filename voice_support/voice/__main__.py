@@ -163,11 +163,11 @@ def main() -> None:
     parser.add_argument(
         "--pause-seconds",
         type=float,
-        default=0.7,
+        default=1.5,
         help=(
             "Tell Home Assistant the app is waiting for the command when"
             " nobody has spoken this long after an accepted wake word, so that"
-            " it can ask for it (default: 0.7; 0 never tells it)"
+            " it can ask for it (default: 1.5; 0 never tells it)"
         ),
     )
     parser.add_argument("--debug", action="store_true")
