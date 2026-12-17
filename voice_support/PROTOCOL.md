@@ -109,6 +109,8 @@ field would only suggest otherwise.
 
 {"type": "stt-vad-start", "timestamp": 1840}
 
+{"type": "stt-vad-waiting", "timestamp": 1800}
+
 {"type": "stt-vad-end", "timestamp": 4120}
 
 {"type": "error", "code": "...", "message": "..."}
@@ -123,6 +125,21 @@ them would leave devices looking dead while someone talks to them.
 
 `timestamp` is milliseconds from the first audio byte of the run, which is the
 same clock Home Assistant's chunks already carry.
+
+`stt-vad-waiting` says the wake word was accepted and nobody has spoken since:
+someone said the wake word and paused, waiting to hear that they were heard.
+Home Assistant may then end speech-to-text and ask for the command: its reply
+is a short sound that continues the conversation, so the satellite listens for
+the command in a run of its own. It is sent at most once a run, only after a
+wake word the app verified, never after `stt-vad-start`, and only when nothing
+has sounded like speech for a moment, so that it does not land on a command
+just begun. A Home Assistant that does not know it, or does not ask, ignores
+it: the pause is waited out as before, in silence. (Prototype: the name and
+the timing, 0.7 s after the wake word by default, are not settled. On a Voice
+PE, Home Assistant's sound starts 0.8-1.2 s after the wake word. At 1.5 s and
+1.0 s that felt too long a wait. The cost of a short one: someone who pauses
+about that long and then speaks into the sound loses their words until the
+satellite listens again, about a second after the sound starts.)
 
 A rejection ends the run. The app sends nothing else and Home Assistant closes
 the connection.

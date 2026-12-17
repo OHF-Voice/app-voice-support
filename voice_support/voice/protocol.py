@@ -173,6 +173,18 @@ class SttVadStart:
 
 
 @dataclass(frozen=True)
+class SttVadWaiting:
+    """The wake word was accepted and nobody has spoken since: Home
+    Assistant may ask for the command. Sent at most once a run, and never
+    after ``stt-vad-start``."""
+
+    timestamp: int
+
+    def to_json(self) -> dict[str, Any]:
+        return {"type": "stt-vad-waiting", "timestamp": self.timestamp}
+
+
+@dataclass(frozen=True)
 class SttVadEnd:
     """Speech ended, and so does the audio speech-to-text is given. Why --
     silence, nothing said, or the run's ceiling -- is in the app's log, not

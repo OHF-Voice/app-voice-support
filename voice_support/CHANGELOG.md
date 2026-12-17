@@ -21,6 +21,13 @@
   Of the households in them, it suggests **Fewer false wakes** for one
   (16 of 24 right instead of 12) and **Fewer misses** for another (31 of 43
   instead of 26), and leaves three as they are.
+- When nobody speaks for 0.7 s after a wake word the app accepted, the app
+  now tells Home Assistant it is waiting for the command
+  (`stt-vad-waiting`), so that Home Assistant can ask for it with a short
+  sound. It is told at most once a run, never once the command has begun,
+  and not when something just sounded like speech. A Home Assistant that
+  does not ask yet ignores it, and the pause is waited out as before.
+  `--pause-seconds` changes the wait; 0 turns it off.
 
 ## 0.4.0
 
