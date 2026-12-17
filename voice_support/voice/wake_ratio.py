@@ -279,14 +279,26 @@ class WakeRatio:
         if not np.isfinite(wake):
             return RatioVerdict(False)  # too short to hold the phrase
         score = (loop_gain(self._filler, over_blank) - wake) / frames
-        verdict = RatioVerdict(score <= limit, score, kept_by=None if score <= limit else "score")
+        rival, rival_margin = None, None
         if rivals and self._rivals is not None:
             rival, gain = best_phrase(self._rivals, over_blank)
             if np.isfinite(gain):
-                verdict.rival, verdict.rival_margin = rival, (gain - wake) / frames
-                if verdict.overturned and verdict.rival_margin > self.rival_margin:
-                    verdict.overturned, verdict.kept_by = False, "rival"
-        return verdict
+                rival_margin = (gain - wake) / frames
+            else:
+                rival = None
+        kept_by = self.kept_by(score, rival_margin, limit)
+        return RatioVerdict(kept_by is None, score, rival, rival_margin, kept_by)
+
+    def kept_by(self, score: float, rival_margin: float | None, limit: float) -> str | None:
+        """What keeps a rejection with this score and rival margin, at
+        ``limit``: ``score``, ``rival``, or None when it is overturned. The
+        whole of the rule, so that a verdict kept with its score can be
+        judged again at another limit (``ctc_wake.CtcWake.judged_at``)."""
+        if score > limit:
+            return "score"
+        if rival_margin is not None and rival_margin > self.rival_margin:
+            return "rival"
+        return None
 
     def judge(self, rejected_by: str | None, pcm: bytes) -> RatioVerdict:
         """The second opinion on a rejection: whether it is overturned, the

@@ -5,7 +5,12 @@
  */
 import { createContext } from "@lit/context";
 
-import type { Recording, SettingsState, WakeDebugState } from "../api/types.js";
+import type {
+  Recording,
+  SettingsState,
+  WakeDebugState,
+  WakeWordsState,
+} from "../api/types.js";
 import type { VoiceApi } from "../api/voice-api.js";
 import type { LocalizeFunc } from "../common/localize.js";
 
@@ -30,4 +35,10 @@ export const wakeDebugContext = createContext<WakeDebugView | null>(
  * server too old to have any. */
 export const settingsContext = createContext<SettingsState | null>(
   Symbol("voice-settings")
+);
+
+/** The wake words as the server last said, to edit; null until it has, and
+ * for a server with none to edit. */
+export const wakeWordsContext = createContext<WakeWordsState | null>(
+  Symbol("voice-wake-words")
 );

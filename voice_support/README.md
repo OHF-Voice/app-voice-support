@@ -240,6 +240,61 @@ its own also cannot be shadowed by an installed or editable copy of the
 original, which is a failure that looks like a wrong answer rather than an
 import error. `voice/kaldi/__init__.py` says what was changed.
 
+### Editing a wake word
+
+The Settings page edits a wake word's confusables and, under Advanced, the
+pronunciations of its words (`voice/wake_editor.py`). The server also takes
+edits to the words of Parakeet's second opinion on it, its spellings and its
+rivals, but the page doesn't show them: an added spelling only moves where
+the command starts, and rivals that differ from the confusables changed no
+verdicts on the recordings we have. An edit is kept as what was added
+to and taken from the shipped lists (`wake.yaml`'s, and `WAKE_WORDS` in
+`voice/ctc_wake.py`), in `<data>/wake_words.json`, so a release that
+changes the shipped lists still applies it (`wake_edits.WakeEdit`). Its
+graphs are built under `<data>/wake-train/<signature>`, and found there
+again on the next start.
+
+Saving builds the wake word's four graphs and starts a decoder on all twelve
+while the old one goes on verifying, swaps them, and stops the old one once
+its decodes are done (`KaldiVerifier.apply_edit`): about 2 s on a desktop
+PC, not yet timed on a Home Assistant Green. An edit that leaves Kaldi's
+graphs as they are -- spellings and rivals alone, sent without the page --
+skips all that; either
+way Parakeet's graphs for the wake word are rebuilt, about 10 ms on a
+desktop PC. A saved edit that no longer loads, after an update, leaves that
+wake word as shipped and the page shows why.
+
+The second opinion scores the first shipped spelling, which cannot be taken
+out (`edited_spellings`, and the editor refuses it): `threshold` and `veto`
+were set for it, and the next one left could be "okay now". Every spelling
+places the end of the wake word; one that is also a rival is no rival. A
+spelling may be only the start of the wake word ("okay now" of "okay
+na|bu"); voice-incubator marked those so as to end the phrase no earlier
+than Kaldi did, which placement here never does anyway (`KALDI_LEAD`), so
+the mark is gone. The
+page keeps the rivals in step with the confusables: one added there is
+added as a rival too, unless it is a spelling or written in `/ipa/`, and
+one taken out is taken out of the rivals. A shipped confusable put back
+puts back its rival only if it had one, since Okay Nabu's rivals leave out
+25 of its confusables on purpose. A debug export carries
+`wake_words.json` beside `wake.yaml`.
+
+Each wake word can also have a sensitivity of its own (`settings.json`'s
+`wake_words`, `Verifier.sensitivity_for`), which a recording reports as the
+one it was checked at. The page sets it beside the confusables, with the
+one its tagged recordings suggest (`wake_debug/suggest`, shared with the
+Debug page's card through `util/sensitivity-suggestions.ts`).
+
+For this the image keeps what building graphs runs
+(`SpeechTools.graph_tools`): thirteen Kaldi programs, three of OpenFST's,
+`mkgraph.sh`, Kaldi's `make_lexicon_fst.py` and the model's tree. Most of
+the libraries they link the decoder already did, so the image grew by
+about 14 MB (458 to 471 MB, standalone). Kaldi's `prepare_lang.sh` is not among them: it needs Perl with
+modules Debian's `perl-base` lacks, another ~50 MB. `voice/kaldi/lang.py`
+does its part in Python instead, and `tests/test_lang.py` checks its output
+against the script's, file for file; the image's twelve graphs are
+byte-identical either way.
+
 ### The retry
 
 A detector that fires before the speaker has finished leaves the last phoneme
@@ -343,6 +398,22 @@ word, and hand the lot to whoever is tuning the verifier. It is
   tagged as not is a _false wake_. A run another satellite answered before
   it was decoded, or one accepted because verifying failed, has no verdict
   to hold a tag against.
+- **A sensitivity from the tags.** `wake_debug/suggest` judges every tagged
+  recording again at each sensitivity, from what its verdict kept: Kaldi's
+  result, and the score and rival margin behind a second opinion or a veto
+  (`Verifier.judged_at`, by `ctc_wake`'s own limits, so the two cannot drift
+  apart). Nothing is decoded again, so it is instant, and exact for a
+  recording kept by this version: on the 258 clips of the wake audio suite,
+  replayed at each sensitivity, it agreed with all 774 verdicts. A recording
+  whose verdict kept too little (from before the veto, or before
+  `confusable` refusals were scored; never decoded) is counted as skipped.
+  A wake word several satellites heard counts once, accepted if any would
+  have been. The page suggests the sensitivity with the most right when it
+  beats the one in use by at least 2 (`SUGGEST_MIN_GAIN`), with at least 5
+  of each tag (`SUGGEST_MIN_EACH`), so that a household that tagged only its
+  misses is not sent to fewer misses for free. Edits to a wake word's
+  confusables or pronunciations change what Kaldi would say, which the kept
+  verdicts do not know.
 - **The archive.** `GET /api/wake_debug/archive.zip`, or `?tagged=1` for the
   tagged ones, is a zip streamed as it is written, with no copy on disk:
   `audio/<id>.wav`, `metadata.json` (the app's version, verifier settings and

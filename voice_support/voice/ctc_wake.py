@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -40,6 +41,7 @@ import numpy as np
 from .ctc.model import CtcModel
 from .ctc.runtime import release_memory
 from .ctc.wake import LEAD, WakeConfig, WakeVerifier
+from .kaldi import ListEdit
 from .priority import PriorityLock
 from .timing import timed_lock
 from .verify import BALANCED, FEWER_FALSE_WAKES, FEWER_MISSES
@@ -56,12 +58,14 @@ class WakeWordCtc:
     spellings: tuple[str, ...]
     """How Parakeet writes it, for finding where it ends. Placement only --
     Kaldi has decided it was the wake word -- so these are the readings it
-    prefers, not confusables. It has no word "nabu"."""
+    prefers, not confusables. It has no word "nabu". The first is also the
+    phrase the second opinion scores, which a person cannot take out
+    (``edited_spellings``): ``threshold`` and ``veto`` were set for it.
 
-    partial: tuple[str, ...] = ()
-    """Spellings that may be only the start of the wake word's last word
-    ("okay now" of "okay na|bu"): there the end is the later of where they
-    end and where Kaldi ended the phrase."""
+    A spelling may be only the start of the wake word ("okay now" of "okay
+    na|bu"). voice-incubator marked those, to end the phrase no earlier than
+    Kaldi did; here placement never ends it before Kaldi's end anyway
+    (``KALDI_LEAD``), so there is nothing to mark."""
 
     threshold: float | None = None
     """The second opinion's (``wake_ratio``) at the balanced sensitivity;
@@ -99,10 +103,29 @@ are uneven: balanced's sits above real wake words that reach 1.6, and moving
 fewer misses' up with it lets through false wakes scored 1.78 and 1.80."""
 
 
+def _overturn_limit(wake: WakeWordCtc, sensitivity: str) -> float | None:
+    """The score at or below which the second opinion overturns a refusal."""
+    if wake.threshold is None:
+        return None
+    return wake.threshold + SENSITIVITY_SHIFTS[sensitivity][0]
+
+
+def _veto_limit(wake: WakeWordCtc, margin: Any, sensitivity: str) -> float | None:
+    """The score above which an acceptance with Kaldi's confusable
+    ``margin`` is refused; None when it cannot be."""
+    limits = [] if wake.veto_any is None else [wake.veto_any]
+    if (
+        wake.veto is not None
+        and isinstance(margin, (int, float))
+        and margin >= VETO_MARGIN
+    ):
+        limits.append(wake.veto + SENSITIVITY_SHIFTS[sensitivity][1])
+    return min(limits) if limits else None
+
+
 WAKE_WORDS: dict[str, WakeWordCtc] = {
     "okay_nabu": WakeWordCtc(
         spellings=("okay nabu", "okay naboo", "ok nabu", "ok naboo", "okay now"),
-        partial=("okay now",),
         # 1.3 in voice-incubator, 1.2 here until `confusable` refusals were
         # overturned too and the veto came. Against 1,868 real wake words
         # (Voice PE NS and AEC taps, people and Wake Word Collective and TTS
@@ -202,6 +225,46 @@ def _released[T](function: Callable[..., T], *args: Any) -> T:
         release_memory()
 
 
+def _normalized(phrase: str) -> str:
+    return " ".join(phrase.split()).casefold()
+
+
+SPELLING = re.compile(r"[a-z']+(?: [a-z']+)*")
+"""A spelling or a rival as the page may give one: words of letters, as
+Parakeet writes them (``wake_ratio`` spells them in its lowercase pieces)."""
+
+
+def check_spelling(text: str) -> str:
+    """``text`` as a spelling or a rival, or ValueError."""
+    spelled = _normalized(text)
+    if not SPELLING.fullmatch(spelled):
+        raise ValueError(f"{text.strip()!r} is not written in letters a to z")
+    return spelled
+
+
+def edited_spellings(wake: WakeWordCtc, edit: ListEdit) -> tuple[str, ...]:
+    """The wake word's spellings with a person's ``edit``. The first, the one
+    the second opinion scores, stays first whatever the edit says: its
+    thresholds were set for it, and the next one could be a spelling the
+    score must never be read as ("okay now", ``wake_ratio``)."""
+    scored = _normalized(wake.spellings[0])
+    edited = (_normalized(s) for s in edit.apply(list(wake.spellings)))
+    return (scored, *dict.fromkeys(s for s in edited if s != scored))
+
+
+def edited_rivals(
+    wake: WakeWordCtc, edit: ListEdit, spellings: tuple[str, ...]
+) -> tuple[str, ...]:
+    """The wake word's rivals with a person's ``edit``; a spelling of the
+    wake word is never its own rival."""
+    spelled = {_normalized(s) for s in spellings}
+    return tuple(
+        dict.fromkeys(
+            _normalized(r) for r in edit.apply(list(wake.rivals)) if _normalized(r) not in spelled
+        )
+    )
+
+
 def to_float(pcm: bytes) -> np.ndarray:
     return np.frombuffer(pcm, dtype=np.int16).astype(np.float32) / 32768.0
 
@@ -230,14 +293,10 @@ class CtcWake:
         self.wake_words = wake_words
         self._ratios: dict[str, WakeRatio] = {}
         self._placers: dict[str, WakeVerifier] = {}
+        self._words: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {}
+        """Each wake word's spellings and rivals, as its graphs were built."""
         for wake_id, wake in wake_words.items():
-            if wake.threshold is not None:
-                ratio = WakeRatio(wake.spellings[0], threshold=wake.threshold, rivals=wake.rivals)
-                ratio.train(model)
-                self._ratios[wake_id] = ratio
-            self._placers[wake_id] = WakeVerifier(
-                WakeConfig(wake.spellings, scoring="best"), model.vocab, "en"
-            )
+            self._build(wake_id, wake, wake.spellings, wake.rivals)
         # The clearest satellite's encodes first (priority.py).
         self._lock = PriorityLock()
         self._working: set[asyncio.Task[Any]] = set()
@@ -252,6 +311,48 @@ class CtcWake:
 
     def knows(self, wake_id: str) -> bool:
         return wake_id in self._placers
+
+    def edit(
+        self,
+        wake_id: str,
+        spellings: ListEdit | None = None,
+        rivals: ListEdit | None = None,
+    ) -> None:
+        """The second opinion's words for ``wake_id`` as ``WAKE_WORDS`` has
+        them, with a person's changes (``wake_edits.WakeEdit``): how Parakeet
+        spells the wake word, and the rivals that keep a refusal. Blocking:
+        the graphs are built again when the words changed."""
+        wake = self.wake_words.get(wake_id)
+        if wake is None:
+            return
+        spelled = edited_spellings(wake, spellings or ListEdit())
+        self._build(wake_id, wake, spelled, edited_rivals(wake, rivals or ListEdit(), spelled))
+
+    def spellings(self, wake_id: str) -> tuple[str, ...]:
+        return self._words[wake_id][0]
+
+    def rivals(self, wake_id: str) -> tuple[str, ...]:
+        return self._words[wake_id][1]
+
+    def _build(
+        self,
+        wake_id: str,
+        wake: WakeWordCtc,
+        spellings: tuple[str, ...],
+        rivals: tuple[str, ...],
+    ) -> None:
+        if self._words.get(wake_id) == (spellings, rivals):
+            return
+        # Built aside and then put in place: a second opinion being judged
+        # meanwhile keeps the graphs it started with.
+        if wake.threshold is not None:
+            ratio = WakeRatio(spellings[0], threshold=wake.threshold, rivals=rivals)
+            ratio.train(self.model)
+            self._ratios[wake_id] = ratio
+        self._placers[wake_id] = WakeVerifier(
+            WakeConfig(spellings, scoring="best"), self.model.vocab, "en"
+        )
+        self._words[wake_id] = (spellings, rivals)
 
     async def encode(self, stage: str, pcm: bytes) -> Encoded:
         """The encoder over ``pcm``: what the second opinion and placement
@@ -292,9 +393,9 @@ class CtcWake:
         if ratio is None:
             return None
         wake = self.wake_words[wake_id]
-        if rejected_by not in wake.overrides or wake.threshold is None:
+        threshold = _overturn_limit(wake, sensitivity)
+        if rejected_by not in wake.overrides or threshold is None:
             return RatioVerdict(False)
-        threshold = wake.threshold + SENSITIVITY_SHIFTS[sensitivity][0]
         return await asyncio.to_thread(
             ratio.judge_log_probs, encoded.log_probs, True, threshold
         )
@@ -312,18 +413,60 @@ class CtcWake:
         wake = self.wake_words.get(wake_id)
         if ratio is None or wake is None:
             return None
-        limits = [] if wake.veto_any is None else [wake.veto_any]
-        if wake.veto is not None and margin is not None and margin >= VETO_MARGIN:
-            limits.append(wake.veto + SENSITIVITY_SHIFTS[sensitivity][1])
-        if not limits:
+        limit = _veto_limit(wake, margin, sensitivity)
+        if limit is None:
             return None
         judged = await asyncio.to_thread(ratio.judge_log_probs, encoded.log_probs)
         if judged.score is None:
             # Too short to hold the phrase: nothing to refuse it on.
             return RatioVerdict(False)
         return RatioVerdict(
-            judged.score > min(limits), judged.score, judged.rival, judged.rival_margin
+            judged.score > limit, judged.score, judged.rival, judged.rival_margin
         )
+
+    def judged_at(
+        self, wake_id: str, detail: dict[str, Any], sensitivity: str
+    ) -> bool | None:
+        """Whether a verdict the Kaldi verifier gave would have been an
+        acceptance at ``sensitivity``, from what it kept of it (``detail``:
+        Kaldi's result, and the score and rival behind a second opinion or a
+        veto) -- by the rules ``second_opinion`` and ``veto`` apply, without
+        hearing the audio again. None when it kept too little to tell: a
+        verdict from before the veto, or from before ``confusable`` refusals
+        were put to the score."""
+        kaldi = detail.get("accepted")
+        if not isinstance(kaldi, bool) or detail.get("error") is not None:
+            return None
+        wake = self.wake_words.get(wake_id)
+        ratio = self._ratios.get(wake_id)
+        if wake is None or ratio is None:
+            # No second opinion, so no sensitivity: Kaldi's verdict stands.
+            return kaldi
+        opinion = detail.get("second_opinion")
+        if not isinstance(opinion, dict):
+            opinion = None
+        score = None if opinion is None else opinion.get("score")
+        if kaldi:
+            if not self.vetoes(wake_id):
+                return True
+            margin = detail.get("confusable_margin")
+            if opinion is None or "vetoed" not in opinion:
+                # Nothing was scored: it could not have been vetoed, unless
+                # the verdict is older than the veto.
+                return None if _veto_limit(wake, margin, BALANCED) is not None else True
+            if score is None:
+                return True  # too short to hold the phrase
+            limit = _veto_limit(wake, margin, sensitivity)
+            return limit is None or score <= limit
+        rejected_by = detail.get("rejected_by")
+        threshold = _overturn_limit(wake, sensitivity)
+        if rejected_by not in wake.overrides or threshold is None:
+            return False
+        if opinion is None or "overturned" not in opinion:
+            return None
+        if score is None:
+            return False  # too short to hold the phrase
+        return ratio.kept_by(score, opinion.get("rival_margin"), threshold) is None
 
     async def place(
         self, wake_id: str, encoded: Encoded, offset: float, kaldi_end: float
@@ -337,10 +480,8 @@ class CtcWake:
         (engine.py ``_place``), then never before Kaldi's end plus
         ``KALDI_LEAD``.
         """
-        placer = self._placers[wake_id]
-        wake = self.wake_words[wake_id]
         return await asyncio.to_thread(
-            self._place, placer, wake, encoded, offset, kaldi_end
+            self._place, self._placers[wake_id], encoded, offset, kaldi_end
         )
 
     async def _in_thread[T](self, stage: str, function: Callable[..., T], *args: Any) -> T:
@@ -382,7 +523,6 @@ class CtcWake:
     @staticmethod
     def _place(
         placer: WakeVerifier,
-        wake: WakeWordCtc,
         encoded: Encoded,
         offset: float,
         kaldi_end: float,
@@ -392,8 +532,6 @@ class CtcWake:
         found = placer.verify_log_probs(log_probs, frame_seconds, max_end=bound)
         end = int((kaldi_end - offset) / frame_seconds) - 1
         if found.phrase is not None:
-            end = (
-                max(found.end, end) if found.phrase in wake.partial else found.end
-            )
+            end = found.end
         placed = offset + (end + 1) * frame_seconds
         return max(placed, kaldi_end + KALDI_LEAD), found.phrase
