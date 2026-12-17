@@ -135,11 +135,14 @@ wake word the app verified, never after `stt-vad-start`, and only when nothing
 has sounded like speech for a moment, so that it does not land on a command
 just begun. A Home Assistant that does not know it, or does not ask, ignores
 it: the pause is waited out as before, in silence. (Prototype: the name and
-the timing, 0.7 s after the wake word by default, are not settled. On a Voice
-PE, Home Assistant's sound starts 0.8-1.2 s after the wake word. At 1.5 s and
-1.0 s that felt too long a wait. The cost of a short one: someone who pauses
-about that long and then speaks into the sound loses their words until the
-satellite listens again, about a second after the sound starts.)
+the timing, 1.5 s after the wake word by default, are not settled. On a Voice
+PE, Home Assistant's sound starts about 0.1 s after this message. At 0.7 s, a
+command begun about 0.4 s after the wake word was asked over: the app had not
+yet heard it as speech, and the satellite closed its microphone for the sound
+(2 of 2 in a speaker test, against 0 of 9 begun 0.3-0.5 s after it at 1.5 s).
+The cost of a long one: someone who waits to be asked waits longer. Someone
+who pauses about that long and then speaks into the sound loses their words
+until the satellite listens again, about a second after the sound starts.)
 
 A rejection ends the run. The app sends nothing else and Home Assistant closes
 the connection.
