@@ -49,11 +49,13 @@ sure which? Keep and tag what your satellites hear (below), and the
 **Debug** page suggests one. If neither direction helps, send the
 recordings to us.
 
-If only one wake word is the trouble, give it a sensitivity of its own under
-**Each wake word**; the others keep the one above. The steps were measured
-on Okay Nabu, and move Hey Jarvis and Hey Mycroft by the same amounts.
+If only one wake word is the trouble, pick it under **Each wake word** and
+give it a sensitivity of its own; the others keep the one above. Once you
+have tagged some of its recordings, the suggestion from them is shown there
+too. The steps were measured on Okay Nabu, and move Hey Jarvis and Hey
+Mycroft by the same amounts.
 
-## Confusables, pronunciations and spellings
+## Confusables and pronunciations
 
 Each wake word comes with a list of phrases it must not be taken for, its
 _confusables_ ("okay now" for Okay Nabu, "hey jaws" for Hey Jarvis), and
@@ -63,37 +65,23 @@ confusable better than the wake word, the wake word is refused.
 If one confusable keeps costing you real wake words, or something that is
 not on the list keeps waking your satellites, you can change them. Open
 **Voice Support** in the sidebar, go to **Settings**, and pick the wake word
-under **Confusables, pronunciations and spellings**:
+under **Each wake word**. A recording on the **Debug** page says which
+confusable refused it ("Sounded more like 'now'").
 
 - Press × on a confusable to take it out, and the arrow to put it back.
 - Type a phrase and press **Add** to add one. If it has a word the app does
   not know, it asks how that word is said, as phonemes. **Phonemes you can
   use** lists them, each with a common word it is in ("ɑ" as in "hot").
-- Add or take out pronunciations of the wake word's own words the same way,
-  for instance "jarvis" said without its r.
-
-Under **Second opinion** are the words the second opinion listens for, with
-Parakeet, the speech model the app downloads:
-
-- **Spellings** are how it writes the wake word ("okay naboo" as well as
-  "okay nabu"). It scores the one marked **scored**, which cannot be taken
-  out, since its thresholds were set for that spelling. It uses all of them
-  to find where the wake word ends and your command starts. A spelling can
-  be just the start of the wake word, like "okay now"; your command still
-  starts after the whole wake word.
-- **Rivals** are near misses that keep a refusal standing. When the first
-  check refuses a wake word, the second opinion can accept it after all,
-  but not when a rival fits what was heard clearly better. Adding or
-  taking out a confusable does the same to the rivals; change them here
-  when they should differ.
-
-These are written in the letters a to z only, as Parakeet writes words.
+- Under **Advanced: pronunciations**, add or take out pronunciations of the
+  wake word's own words the same way, for instance "jarvis" said without its
+  r. Change these only for a word the app never hears the way you say it: a
+  wrong one quietly costs wake words.
 
 What you add is shown in green and what you take out in red, struck
 through. Nothing changes until you press **Save**. The app then rebuilds that wake
-word and goes on checking with the old one until the new one is ready; a
-change to the spellings or rivals alone is in use at once. **Reset** puts
-the wake word back as it came.
+word and goes on checking with the old one until the new one is ready.
+**Reset** puts its confusables and pronunciations back as they came; its
+sensitivity stays.
 
 The lists that come with the app were tuned on recordings; your changes are
 not, so change one thing at a time and keep wake word audio (below) to see

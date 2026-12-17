@@ -218,9 +218,12 @@ import error. `voice/kaldi/__init__.py` says what was changed.
 
 ### Editing a wake word
 
-The Settings page edits a wake word's confusables and the pronunciations of
-its words, and the words of Parakeet's second opinion on it: its spellings
-and its rivals (`voice/wake_editor.py`). An edit is kept as what was added
+The Settings page edits a wake word's confusables and, under Advanced, the
+pronunciations of its words (`voice/wake_editor.py`). The server also takes
+edits to the words of Parakeet's second opinion on it, its spellings and its
+rivals, but the page doesn't show them: an added spelling only moves where
+the command starts, and rivals that differ from the confusables changed no
+verdicts on the recordings we have. An edit is kept as what was added
 to and taken from the shipped lists (`wake.yaml`'s, and `WAKE_WORDS` in
 `voice/ctc_wake.py`), in `<data>/wake_words.json`, so a release that
 changes the shipped lists still applies it (`wake_edits.WakeEdit`). Its
@@ -231,7 +234,8 @@ Saving builds the wake word's four graphs and starts a decoder on all twelve
 while the old one goes on verifying, swaps them, and stops the old one once
 its decodes are done (`KaldiVerifier.apply_edit`): about 2 s on a desktop
 PC, not yet timed on a Home Assistant Green. An edit that leaves Kaldi's
-graphs as they are -- spellings and rivals alone -- skips all that; either
+graphs as they are -- spellings and rivals alone, sent without the page --
+skips all that; either
 way Parakeet's graphs for the wake word are rebuilt, about 10 ms on a
 desktop PC. A saved edit that no longer loads, after an update, leaves that
 wake word as shipped and the page shows why.
@@ -253,7 +257,9 @@ puts back its rival only if it had one, since Okay Nabu's rivals leave out
 
 Each wake word can also have a sensitivity of its own (`settings.json`'s
 `wake_words`, `Verifier.sensitivity_for`), which a recording reports as the
-one it was checked at.
+one it was checked at. The page sets it beside the confusables, with the
+one its tagged recordings suggest (`wake_debug/suggest`, shared with the
+Debug page's card through `util/sensitivity-suggestions.ts`).
 
 For this the image keeps what building graphs runs
 (`SpeechTools.graph_tools`): thirteen Kaldi programs, three of OpenFST's,

@@ -22,17 +22,16 @@
   A recording's details say which sensitivity it was checked at.
 - Wake word debugging, **Keep wake word audio** and the recordings it kept,
   moved to their own **Debug** page.
-- **Confusables, pronunciations and spellings** on the **Settings** page:
-  take out a phrase a wake word keeps being refused for ("hey jaws" for Hey
-  Jarvis), add one it keeps being taken for, or change how its words are
-  said, and change the words of the second opinion on it: how Parakeet
-  spells it, and the rivals that keep a refusal standing. The app rebuilds
-  that wake word while the old one goes on working, keeps the change across
-  restarts and updates, and **Reset** puts it back as it came. The image is
-  about 14 MB larger for the tools that rebuild a wake word. A debug export
-  carries the changes beside `wake.yaml`.
-- A wake word can have a **sensitivity of its own**, under **Each wake
-  word** on the **Settings** page; the others keep the app's.
+- **Each wake word** on the **Settings** page: pick one to give it a
+  **sensitivity of its own** (the others keep the app's), with the one its
+  tagged recordings suggest, and to edit its **confusables**: take out a
+  phrase it keeps being refused for ("hey jaws" for Hey Jarvis), or add one
+  it keeps being taken for. How its words are said is under **Advanced:
+  pronunciations**. The app rebuilds that wake word while the old one goes
+  on working, keeps the change across restarts and updates, and **Reset**
+  puts it back as it came. The image is about 14 MB larger for the tools
+  that rebuild a wake word. A debug export carries the changes beside
+  `wake.yaml`.
 - **Sensitivity from your tags** on the **Debug** page: once you have
   tagged recordings, it shows how many each sensitivity would have got
   right, and suggests another when it gets at least two more right than the

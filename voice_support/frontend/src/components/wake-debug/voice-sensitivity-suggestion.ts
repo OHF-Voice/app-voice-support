@@ -1,12 +1,11 @@
 /**
  * On the Debug page: what each sensitivity would have done with the
  * recordings a person tagged, per wake word, and the one to use when another
- * gets clearly more of them right (``wake_debug.suggest_sensitivity``). The
- * server works it out; asked again whenever the tags or the sensitivities
- * change. Only shown once something is tagged.
+ * gets clearly more of them right (``util/sensitivity-suggestions.ts``).
+ * Only shown once something is tagged.
  */
 import { consume } from "@lit/context";
-import { css, html, LitElement, nothing, type PropertyValues } from "lit";
+import { css, html, LitElement, nothing } from "lit";
 import { customElement, state } from "lit/decorators.js";
 
 import "@home-assistant/webawesome/dist/components/button/button.js";
@@ -28,12 +27,12 @@ import {
 } from "../../context/index.js";
 import { voiceStyles } from "../../styles/shared.js";
 import { notifyError, notifySuccess } from "../../util/notify.js";
-import { suggestionKey } from "../../util/recordings.js";
+import {
+  ownSensitivity,
+  SensitivitySuggestions,
+} from "../../util/sensitivity-suggestions.js";
 
 const ORDER: Sensitivity[] = ["fewer_false_wakes", "balanced", "fewer_misses"];
-
-/** Tagging several in a row asks once. */
-const ASK_AFTER_MS = 300;
 
 @customElement("voice-sensitivity-suggestion")
 export class VoiceSensitivitySuggestion extends LitElement {
@@ -52,11 +51,13 @@ export class VoiceSensitivitySuggestion extends LitElement {
   @state()
   private _settings: SettingsState | null = null;
 
-  @state() private _reports: SensitivitySuggestion[] = [];
   @state() private _saving = false;
 
-  private _asked: string | null = null;
-  private _timer: ReturnType<typeof setTimeout> | null = null;
+  private readonly _suggestions = new SensitivitySuggestions(this, () => ({
+    api: this._api,
+    recordings: this._wakeDebug?.recordings,
+    settings: this._settings,
+  }));
 
   static styles = [
     voiceStyles,
@@ -135,50 +136,15 @@ export class VoiceSensitivitySuggestion extends LitElement {
     `,
   ];
 
-  disconnectedCallback(): void {
-    super.disconnectedCallback();
-    if (this._timer !== null) clearTimeout(this._timer);
-    this._timer = null;
-    this._asked = null;
-  }
-
-  protected updated(changed: PropertyValues): void {
-    super.updated(changed);
-    const key = suggestionKey(this._wakeDebug?.recordings, this._settings);
-    if (key === this._asked || !this._api) return;
-    this._asked = key;
-    if (this._timer !== null) clearTimeout(this._timer);
-    this._timer = setTimeout(() => {
-      this._timer = null;
-      void this._ask(key);
-    }, ASK_AFTER_MS);
-  }
-
-  private async _ask(key: string): Promise<void> {
-    if (!this._api) return;
-    if (!this._wakeDebug?.recordings.some((r) => r.tag !== null)) {
-      this._reports = [];
-      return;
-    }
-    try {
-      const reports = await this._api.suggestSensitivity();
-      // A later change has asked again meanwhile.
-      if (key === this._asked) this._reports = reports;
-    } catch {
-      // A server without settings, or a connection that dropped: asked
-      // again with the next change.
-      if (key === this._asked) this._asked = null;
-    }
-  }
-
   private async _use(report: SensitivitySuggestion): Promise<void> {
     const suggested = report.suggested;
     if (!this._api || !suggested) return;
     this._saving = true;
     try {
-      // The app's own sensitivity: follow it again rather than copy it.
-      const own = suggested === this._settings?.sensitivity ? null : suggested;
-      await this._api.setWakeWordSensitivity(report.wake_word_id, own);
+      await this._api.setWakeWordSensitivity(
+        report.wake_word_id,
+        ownSensitivity(suggested, this._settings)
+      );
       notifySuccess(
         this._localize("sensitivity.wake_word_saved", {
           wake_word: report.phrase,
@@ -262,7 +228,7 @@ export class VoiceSensitivitySuggestion extends LitElement {
   }
 
   protected render() {
-    const reports = this._reports.filter((r) => r.tagged > 0);
+    const reports = this._suggestions.reports.filter((r) => r.tagged > 0);
     if (!reports.length) return nothing;
     const l = this._localize;
     return html`<section class="card">

@@ -1,19 +1,28 @@
 /**
- * The wake words on the Settings page: each one's confusables (phrases it
- * must not be taken for), the pronunciations of its words, and the words of
- * Parakeet's second opinion on it (how it spells the wake word, and its
- * rivals), as shipped and as changed here (``wake_editor.py``).
+ * Each wake word on the Settings page, picked from a list: its own
+ * sensitivity (``settings.py``), with the one its tagged recordings suggest,
+ * and its confusables (phrases it must not be taken for), with the
+ * pronunciations of its words under Advanced, as shipped and as changed here
+ * (``wake_editor.py``).
  *
- * Changes are a draft until saved: saving rebuilds the wake word's graphs
- * on the server, about 2 s on a desktop PC (not yet timed on a Home
+ * The sensitivity applies as soon as it is picked. Confusables and
+ * pronunciations are a draft until saved: saving rebuilds the wake word's
+ * graphs on the server, about 2 s on a desktop PC (not yet timed on a Home
  * Assistant Green), and the old ones go on verifying until the new ones
- * are in. A change to Parakeet's words alone rebuilds only its graphs,
- * about 10 ms.
+ * are in.
+ *
+ * The words of Parakeet's second opinion (its spellings of the wake word,
+ * and its rivals) are not shown: an added spelling only moves where the
+ * command starts, and rivals that differ from the confusables didn't change
+ * verdicts on the recordings we have. A confusable added or taken out here
+ * still does the same to the rivals, as the server expects.
  */
 import { consume } from "@lit/context";
 import { mdiClose, mdiPlus, mdiRestore } from "@mdi/js";
 import { css, html, LitElement, nothing } from "lit";
 import { customElement, query, state } from "lit/decorators.js";
+import { keyed } from "lit/directives/keyed.js";
+import { live } from "lit/directives/live.js";
 
 import "@home-assistant/webawesome/dist/components/button/button.js";
 import "@home-assistant/webawesome/dist/components/icon/icon.js";
@@ -24,14 +33,25 @@ import "@home-assistant/webawesome/dist/components/spinner/spinner.js";
 import { apiErrorDetails } from "../../api/api-error.js";
 import type {
   ListEdit,
+  Sensitivity,
+  SensitivitySuggestion,
+  SettingsState,
   WakeWordEdit,
   WakeWordView,
   WakeWordsState,
 } from "../../api/types.js";
 import type { VoiceApi } from "../../api/voice-api.js";
 import type { LocalizeFunc } from "../../common/localize.js";
-import { apiContext, localizeContext, wakeWordsContext } from "../../context/index.js";
+import {
+  apiContext,
+  localizeContext,
+  settingsContext,
+  type WakeDebugView,
+  wakeDebugContext,
+  wakeWordsContext,
+} from "../../context/index.js";
 import { voiceStyles } from "../../styles/shared.js";
+import { isSensitivity } from "../../util/format.js";
 import {
   addToList,
   cleanEdit,
@@ -45,10 +65,17 @@ import {
 } from "../../util/wake-word-edit.js";
 import { notifyError, notifySuccess } from "../../util/notify.js";
 import { registerMdiIcons } from "../../util/register-icons.js";
+import {
+  ownSensitivity,
+  SensitivitySuggestions,
+} from "../../util/sensitivity-suggestions.js";
 import type { VoiceConfirmDialog } from "../confirm-dialog.js";
 import "../confirm-dialog.js";
 
 registerMdiIcons({ close: mdiClose, plus: mdiPlus, restore: mdiRestore });
+
+/** The sensitivity select's value for following the app's. */
+const AS_APP = "as_app";
 
 /** A confusable waiting for the pronunciations of words the model lacks. */
 interface PendingConfusable {
@@ -70,6 +97,14 @@ export class VoiceWakeWords extends LitElement {
   @state()
   private _state: WakeWordsState | null = null;
 
+  @consume({ context: settingsContext, subscribe: true })
+  @state()
+  private _settings: SettingsState | null = null;
+
+  @consume({ context: wakeDebugContext, subscribe: true })
+  @state()
+  private _wakeDebug: WakeDebugView | null = null;
+
   @state() private _selected: string | null = null;
   /** The selected wake word's edit as changed here, not yet saved. */
   @state() private _draft: WakeWordEdit = {};
@@ -80,8 +115,13 @@ export class VoiceWakeWords extends LitElement {
   @state() private _pending: PendingConfusable | null = null;
   /** Word -> phonemes being typed in its "add a pronunciation" field. */
   @state() private _newPronunciation: Record<string, string> = {};
-  @state() private _spellingText = "";
-  @state() private _rivalText = "";
+  @state() private _savingSensitivity = false;
+
+  private readonly _suggestions = new SensitivitySuggestions(this, () => ({
+    api: this._api,
+    recordings: this._wakeDebug?.recordings,
+    settings: this._settings,
+  }));
 
   @query("voice-confirm-dialog") private _confirm?: VoiceConfirmDialog;
 
@@ -159,12 +199,6 @@ export class VoiceWakeWords extends LitElement {
       .chip.removed span {
         text-decoration: line-through;
         color: var(--wa-color-text-quiet);
-      }
-      /* The spelling the second opinion scores: the brand colour. */
-      .chip.scored {
-        border-color: var(--voice-primary);
-        background: var(--voice-tint-strong);
-        padding-inline-end: var(--wa-space-3xs);
       }
       .legend {
         display: flex;
@@ -290,22 +324,34 @@ export class VoiceWakeWords extends LitElement {
         align-items: center;
         color: var(--wa-color-text-quiet);
       }
-      h4 {
-        margin: 0;
-        font-size: var(--wa-font-size-s);
+      wa-select.sensitivity {
+        max-width: 20em;
+      }
+      .suggestion {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: var(--wa-space-s) var(--wa-space-m);
+      }
+      /* Advanced reads as a heading of its own, unlike the phoneme list
+         folded inside it. */
+      details.advanced {
+        padding-top: var(--wa-space-s);
+        border-top: var(--wa-border-width-s) solid var(--wa-color-surface-border);
+      }
+      details.advanced > summary {
+        color: var(--wa-color-text-normal);
+        font-size: var(--wa-font-size-m);
         font-weight: var(--wa-font-weight-semibold);
       }
-      /* Set apart from the spelling: a space before it is dropped in the
-         chip's flex row. */
-      .tag {
-        margin-inline-start: var(--wa-space-xs);
-        padding: 0 var(--wa-space-xs);
-        border-radius: var(--wa-border-radius-pill);
-        background: var(--voice-primary);
-        color: var(--voice-on-primary);
-        font-size: var(--wa-font-size-2xs);
-        font-weight: var(--wa-font-weight-semibold);
-        line-height: 1.7;
+      details.advanced > section {
+        margin-top: var(--wa-space-s);
+      }
+      .changed {
+        margin-inline-start: var(--wa-space-2xs);
+        color: var(--wa-color-text-quiet);
+        font-size: var(--wa-font-size-s);
+        font-weight: var(--wa-font-weight-normal);
       }
     `,
   ];
@@ -342,8 +388,6 @@ export class VoiceWakeWords extends LitElement {
     this._pending = null;
     this._confusableText = "";
     this._newPronunciation = {};
-    this._spellingText = "";
-    this._rivalText = "";
   }
 
   private _setConfusables(change: (list: ListEdit) => ListEdit): void {
@@ -478,56 +522,6 @@ export class VoiceWakeWords extends LitElement {
     this._setList("rivals", (list) => setPresent(list, shipped, rival, true));
   }
 
-  private _addSpelling(): void {
-    const text = spelled(this._spellingText);
-    if (!text) {
-      notifyError(
-        this._localize("wake_words.not_spelled", { text: this._spellingText.trim() })
-      );
-      return;
-    }
-    if (this._inUse("rivals").some((r) => normalized(r) === text)) {
-      notifyError(this._localize("wake_words.spelling_is_rival", { text }));
-      return;
-    }
-    this._setList("spellings", (list) =>
-      setPresent(list, this._shipped("spellings"), text, true)
-    );
-    this._spellingText = "";
-  }
-
-  /** The spelling the second opinion scores: the first shipped, which
-   * stays (``edited_spellings`` in ``ctc_wake.py``). */
-  private get _scored(): string | undefined {
-    return this._shipped("spellings")[0];
-  }
-
-  private _removeSpelling(text: string): void {
-    const scored = this._scored;
-    if (scored && normalized(text) === normalized(scored)) return;
-    this._setList("spellings", (list) =>
-      setPresent(list, this._shipped("spellings"), text, false)
-    );
-  }
-
-  private _addRival(): void {
-    const text = spelled(this._rivalText);
-    if (!text) {
-      notifyError(
-        this._localize("wake_words.not_spelled", { text: this._rivalText.trim() })
-      );
-      return;
-    }
-    if (this._inUse("spellings").some((s) => normalized(s) === text)) {
-      notifyError(this._localize("wake_words.rival_is_spelling", { text }));
-      return;
-    }
-    this._setList("rivals", (list) =>
-      setPresent(list, this._shipped("rivals"), text, true)
-    );
-    this._rivalText = "";
-  }
-
   // -- Pronunciations -------------------------------------------------------
 
   private async _addPronunciation(word: string): Promise<void> {
@@ -549,6 +543,44 @@ export class VoiceWakeWords extends LitElement {
         this._localize("wake_words.bad_phonemes", { word, details: apiErrorDetails(err) })
       );
     }
+  }
+
+  // -- Sensitivity ---------------------------------------------------------
+
+  private async _setSensitivity(
+    wake: WakeWordView,
+    sensitivity: Sensitivity | null
+  ): Promise<void> {
+    if (!this._api) return;
+    const l = this._localize;
+    this._savingSensitivity = true;
+    try {
+      await this._api.setWakeWordSensitivity(wake.id, sensitivity);
+      notifySuccess(
+        sensitivity
+          ? l("sensitivity.wake_word_saved", {
+              wake_word: wake.phrase,
+              name: l(`sensitivity.${sensitivity}`),
+            })
+          : l("sensitivity.wake_word_as_app", { wake_word: wake.phrase })
+      );
+    } catch (err) {
+      notifyError(l("errors.generic", { details: apiErrorDetails(err) }));
+      // The choice goes back to what the server says.
+      this.requestUpdate();
+    } finally {
+      this._savingSensitivity = false;
+    }
+  }
+
+  private _chooseSensitivity(
+    wake: WakeWordView,
+    current: Sensitivity | null,
+    event: Event
+  ) {
+    const value = (event.target as HTMLSelectElement).value;
+    const sensitivity = isSensitivity(value) ? value : null;
+    if (sensitivity !== current) void this._setSensitivity(wake, sensitivity);
   }
 
   // -- Saving --------------------------------------------------------------
@@ -601,16 +633,6 @@ export class VoiceWakeWords extends LitElement {
       <h2>${l("wake_words.heading")}</h2>
       <p>${l("wake_words.intro")}</p>
       ${
-        state.editable
-          ? html`<div class="legend">
-              <span class="chip added"><span>${l("wake_words.legend_added")}</span></span>
-              <span class="chip removed"
-                ><span>${l("wake_words.legend_removed")}</span></span
-              >
-            </div>`
-          : html`<p class="hint">${l("wake_words.not_editable")}</p>`
-      }
-      ${
         state.wake_words.length > 1
           ? html`<wa-select
               label=${l("wake_words.choose")}
@@ -653,8 +675,8 @@ export class VoiceWakeWords extends LitElement {
             </p>`
           : nothing
       }
-      ${this._renderPronunciations(wake, state, busy)}
-      ${this._renderConfusables(wake, busy)} ${this._renderSecondOpinion(wake, busy)}
+      ${this._renderSensitivity(wake)} ${this._renderConfusables(wake, state, busy)}
+      ${this._renderAdvanced(wake, state, busy)}
       <div class="actions">
         ${
           wake.building || this._saving
@@ -700,6 +722,109 @@ export class VoiceWakeWords extends LitElement {
     `;
   }
 
+  private _renderSensitivity(wake: WakeWordView) {
+    const settings = this._settings;
+    const own = settings?.wake_words.find((w) => w.id === wake.id);
+    if (!settings?.adjustable || !own) return nothing;
+    const l = this._localize;
+    const steps = settings.sensitivities.filter(isSensitivity);
+    return html`<section>
+      <h3>${l("wake_words.sensitivity")}</h3>
+      <p class="hint">${l("wake_words.sensitivity_intro")}</p>
+      ${keyed(
+        // wa-select keeps the label it shows when the option's text changes,
+        // as "same as above" does with the app's; and a new wake word is a
+        // new select.
+        `${wake.id}:${settings.sensitivity}`,
+        html`<wa-select
+          class="sensitivity"
+          size="small"
+          aria-label=${l("wake_words.sensitivity_of", { wake_word: wake.phrase })}
+          .value=${live(own.sensitivity ?? AS_APP)}
+          ?disabled=${this._savingSensitivity}
+          @change=${(event: Event) =>
+            this._chooseSensitivity(wake, own.sensitivity, event)}
+        >
+          <wa-option value=${AS_APP}
+            >${l("sensitivity.as_app", {
+              name: l(`sensitivity.${settings.sensitivity}`),
+            })}</wa-option
+          >
+          ${steps.map(
+            (step) =>
+              html`<wa-option value=${step}>${l(`sensitivity.${step}`)}</wa-option>`
+          )}
+        </wa-select>`
+      )}
+      ${this._renderSuggestion(wake, this._suggestions.forWakeWord(wake.id))}
+    </section>`;
+  }
+
+  /** What the wake word's tagged recordings say about its sensitivity, as
+   * the Debug page's card does for every wake word. */
+  private _renderSuggestion(wake: WakeWordView, report: SensitivitySuggestion | null) {
+    const l = this._localize;
+    const name = (step: Sensitivity) => l(`sensitivity.${step}`);
+    if (!report || report.checked === 0) {
+      return html`<p class="hint">${l("wake_words.suggest_none")}</p>`;
+    }
+    const suggested = report.suggested;
+    if (suggested) {
+      const best = report.steps[suggested].right;
+      return html`<div class="suggestion">
+        <p>
+          ${l("wake_words.suggested", {
+            name: name(suggested),
+            right: best,
+            total: report.checked,
+            more: best - report.steps[report.current].right,
+            current: name(report.current),
+          })}
+        </p>
+        <wa-button
+          size="small"
+          variant="brand"
+          ?disabled=${this._savingSensitivity}
+          @click=${() =>
+            void this._setSensitivity(wake, ownSensitivity(suggested, this._settings))}
+          >${l("suggest.use", { name: name(suggested) })}</wa-button
+        >
+      </div>`;
+    }
+    if (Math.min(report.wake_words, report.not_wake_words) < report.min_each) {
+      return html`<p class="hint">
+        ${l("suggest.need_more", {
+          min: report.min_each,
+          wake_words: report.wake_words,
+          not_wake_words: report.not_wake_words,
+        })}
+      </p>`;
+    }
+    return html`<p class="hint">
+      ${l("wake_words.suggest_keep", { current: name(report.current) })}
+    </p>`;
+  }
+
+  /** Pronunciations, folded away: a wrong one quietly costs wake words, and
+   * a confusable with a word the model lacks asks for its own. */
+  private _renderAdvanced(wake: WakeWordView, state: WakeWordsState, busy: boolean) {
+    const l = this._localize;
+    // The draft starts from the saved edit, so this is either.
+    const changed = Object.values(this._draft.pronunciations ?? {}).some(
+      (edit) => edit.added.length > 0 || edit.removed.length > 0
+    );
+    return html`<details class="advanced">
+      <summary>
+        ${l("wake_words.advanced")}${
+          changed
+            ? html`<span class="changed">· ${l("wake_words.edited")}</span>`
+            : nothing
+        }
+      </summary>
+      ${this._renderPronunciations(wake, state, busy)}
+    </details>`;
+  }
+
   private _renderPronunciations(
     wake: WakeWordView,
     state: WakeWordsState,
@@ -715,7 +840,6 @@ export class VoiceWakeWords extends LitElement {
         .map((word) => ({ word, in_phrase: false, pronunciations: [] })),
     ];
     return html`<section>
-      <h3>${l("wake_words.pronunciations")}</h3>
       <p class="hint">${l("wake_words.pronunciations_intro")}</p>
       ${words.map((word) => {
         const edit = edits[word.word] ?? { added: [], removed: [] };
@@ -831,7 +955,7 @@ export class VoiceWakeWords extends LitElement {
     </details>`;
   }
 
-  private _renderConfusables(wake: WakeWordView, busy: boolean) {
+  private _renderConfusables(wake: WakeWordView, state: WakeWordsState, busy: boolean) {
     const l = this._localize;
     const edit = this._draft.confusables ?? { added: [], removed: [] };
     const removed = new Set(edit.removed.map(normalized));
@@ -842,6 +966,16 @@ export class VoiceWakeWords extends LitElement {
     return html`<section>
       <h3>${l("wake_words.confusables")}</h3>
       <p class="hint">${l("wake_words.confusables_intro")}</p>
+      ${
+        state.editable
+          ? html`<div class="legend">
+              <span class="chip added"><span>${l("wake_words.legend_added")}</span></span>
+              <span class="chip removed"
+                ><span>${l("wake_words.legend_removed")}</span></span
+              >
+            </div>`
+          : html`<p class="hint">${l("wake_words.not_editable")}</p>`
+      }
       <div class="chips">
         ${added.map(
           (text) =>
@@ -915,7 +1049,9 @@ export class VoiceWakeWords extends LitElement {
           : html`<div class="add">
               <input
                 .value=${this._confusableText}
-                placeholder=${l("wake_words.confusable_placeholder", { phrase: wake.phrase })}
+                placeholder=${l("wake_words.confusable_placeholder", {
+                  phrase: wake.phrase,
+                })}
                 aria-label=${l("wake_words.add_confusable")}
                 ?disabled=${busy}
                 @input=${(event: Event) => {
@@ -937,150 +1073,6 @@ export class VoiceWakeWords extends LitElement {
             </div>`
       }
     </section>`;
-  }
-
-  private _renderSecondOpinion(wake: WakeWordView, busy: boolean) {
-    const opinion = wake.second_opinion;
-    if (!opinion) return nothing;
-    const l = this._localize;
-    const spellings = this._draft.spellings ?? { added: [], removed: [] };
-    const rivals = this._draft.rivals ?? { added: [], removed: [] };
-    const scored = this._scored;
-    const isScored = (text: string) =>
-      !!scored && normalized(text) === normalized(scored);
-    const tags = (text: string) =>
-      isScored(text)
-        ? html`<span class="tag" title=${l("wake_words.scored_hint")}
-            >${l("wake_words.scored")}</span
-          >`
-        : nothing;
-    return html`<section>
-      <h3>${l("wake_words.second_opinion")}</h3>
-      <p class="hint">${l("wake_words.second_opinion_intro")}</p>
-      <h4>${l("wake_words.spellings")}</h4>
-      <p class="hint">${l("wake_words.spellings_intro")}</p>
-      ${this._renderChips(this._shipped("spellings"), spellings, busy, {
-        toggle: (text, gone) =>
-          gone
-            ? this._setList("spellings", (list) =>
-                setPresent(list, this._shipped("spellings"), text, true)
-              )
-            : this._removeSpelling(text),
-        drop: (text) => this._removeSpelling(text),
-        tags,
-        locked: isScored,
-        addedFirst: false,
-      })}
-      ${this._renderAdd(
-        this._spellingText,
-        (text) => (this._spellingText = text),
-        () => this._addSpelling(),
-        l("wake_words.spelling_placeholder", { phrase: wake.phrase }),
-        l("wake_words.add_spelling"),
-        busy
-      )}
-      <h4>${l("wake_words.rivals")}</h4>
-      <p class="hint">${l("wake_words.rivals_intro")}</p>
-      ${this._renderChips(this._shipped("rivals"), rivals, busy, {
-        toggle: (text) =>
-          this._setList("rivals", (list) => toggleInList(list, "removed", text)),
-        drop: (text) =>
-          this._setList("rivals", (list) => removeFromList(list, "added", text)),
-        addedFirst: true,
-      })}
-      ${this._renderAdd(
-        this._rivalText,
-        (text) => (this._rivalText = text),
-        () => this._addRival(),
-        l("wake_words.rival_placeholder", { phrase: wake.phrase }),
-        l("wake_words.add_rival"),
-        busy
-      )}
-    </section>`;
-  }
-
-  /** A list as shipped, with each entry taken out or put back, and the
-   * entries added here, which can be dropped. */
-  private _renderChips(
-    shipped: string[],
-    edit: ListEdit,
-    busy: boolean,
-    actions: {
-      toggle: (text: string, gone: boolean) => void;
-      drop: (text: string) => void;
-      tags?: (text: string) => unknown;
-      /** An entry that cannot be taken out. */
-      locked?: (text: string) => boolean;
-      addedFirst: boolean;
-    }
-  ) {
-    const l = this._localize;
-    const removed = new Set(edit.removed.map(normalized));
-    const known = new Set(shipped.map(normalized));
-    const added = edit.added.filter((t) => !known.has(normalized(t)));
-    const shippedChips = shipped.map((text) => {
-      if (actions.locked?.(text)) {
-        return html`<span class="chip scored"
-          ><span>${text}</span>${actions.tags?.(text)}</span
-        >`;
-      }
-      const gone = removed.has(normalized(text));
-      return html`<span class="chip ${gone ? "removed" : ""}"
-        ><span>${text}</span>${gone ? nothing : actions.tags?.(text)}<button
-          ?disabled=${busy}
-          title=${gone ? l("wake_words.restore") : l("wake_words.remove")}
-          aria-label=${gone ? l("wake_words.restore") : l("wake_words.remove")}
-          @click=${() => actions.toggle(text, gone)}
-        >
-          <wa-icon library="mdi" name=${gone ? "restore" : "close"}></wa-icon></button
-      ></span>`;
-    });
-    const addedChips = added.map(
-      (text) =>
-        html`<span class="chip added"
-          ><span>${text}</span>${actions.tags?.(text)}<button
-            ?disabled=${busy}
-            title=${l("wake_words.remove")}
-            aria-label=${l("wake_words.remove")}
-            @click=${() => actions.drop(text)}
-          >
-            <wa-icon library="mdi" name="close"></wa-icon></button
-        ></span>`
-    );
-    return html`<div class="chips">
-      ${actions.addedFirst ? [...addedChips, ...shippedChips] : [...shippedChips, ...addedChips]}
-    </div>`;
-  }
-
-  private _renderAdd(
-    value: string,
-    onInput: (text: string) => void,
-    onAdd: () => void,
-    placeholder: string,
-    label: string,
-    busy: boolean
-  ) {
-    return html`<div class="add">
-      <input
-        .value=${value}
-        placeholder=${placeholder}
-        aria-label=${label}
-        ?disabled=${busy}
-        @input=${(event: Event) => onInput((event.target as HTMLInputElement).value)}
-        @keydown=${(event: KeyboardEvent) => {
-          if (event.key === "Enter" && value.trim()) onAdd();
-        }}
-      />
-      <wa-button
-        appearance="outlined"
-        size="small"
-        ?disabled=${busy || !value.trim()}
-        @click=${onAdd}
-        ><wa-icon slot="start" library="mdi" name="plus"></wa-icon>${this._localize(
-          "wake_words.add"
-        )}</wa-button
-      >
-    </div>`;
   }
 }
 

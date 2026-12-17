@@ -1,7 +1,7 @@
 /**
- * The Settings page: how the app verifies wake words, the sensitivity and
- * each wake word's confusables and pronunciations. An app with no wake words
- * to verify has nothing to set.
+ * The Settings page: how the app verifies wake words, the app's sensitivity,
+ * then each wake word's own sensitivity, confusables and (under Advanced)
+ * pronunciations. An app with no wake words to verify has nothing to set.
  */
 import { consume } from "@lit/context";
 import { css, html, LitElement, nothing } from "lit";
