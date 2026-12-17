@@ -26,6 +26,7 @@ from voice.kaldi.config import ServiceConfig  # noqa: E402
 from voice.protocol import ms_to_bytes  # noqa: E402
 from voice.verify import (  # noqa: E402
     BALANCED,
+    FEWER_FALSE_WAKES,
     FEWER_MISSES,
     SPLIT_KALDI,
     SPLIT_NONE,
@@ -590,6 +591,19 @@ async def test_the_sensitivity_reaches_the_second_opinion_and_the_veto():
     assert (await verify(verifier, PREROLL_MS)).accepted
     assert [sensitivity for _, _, sensitivity in ctc.judged] == [FEWER_MISSES]
     assert [sensitivity for _, _, sensitivity in ctc.vetoes_asked] == [FEWER_MISSES]
+
+
+@pytest.mark.asyncio
+async def test_a_wake_words_own_sensitivity_reaches_the_second_opinion():
+    ctc = Ctc(overturned=True, vetoed=False)
+    verifier = Verifier(
+        [result(False, split=0.8, rejected_by="last")], split=SPLIT_KALDI, ctc=ctc
+    )
+    verifier.set_sensitivity(FEWER_MISSES)
+    verifier.set_wake_word_sensitivity("okay_nabu", FEWER_FALSE_WAKES)
+
+    assert (await verify(verifier, PREROLL_MS)).reason == "overturned_last"
+    assert [sensitivity for _, _, sensitivity in ctc.judged] == [FEWER_FALSE_WAKES]
 
 
 def test_an_unknown_sensitivity_is_refused():

@@ -30,6 +30,7 @@ from pathlib import Path
 
 from .config import WakeWordConfig
 from .kaldi import SpeechTools
+from .lang import Dictionary, prepare_lang, read_phone_lines
 from .lexicon import ModelLexicon
 from .model import PreparedModel
 
@@ -229,29 +230,32 @@ def _train(
     finally:
         lexicon.close()
 
+    entries = [
+        (word, tuple(pron.split()))
+        for word, prons in sorted(wake_word.lexicon.items())
+        for pron in prons
+    ]
+    entries += [(name, (variant,)) for name, variants in fillers for variant in variants]
+    entries += [(UNK, ("SPN",)), (SIL, ("SIL",))]
     with open(dict_local_dir / "lexicon.txt", "w", encoding="utf-8") as dict_file:
-        for word, prons in sorted(wake_word.lexicon.items()):
-            for pron in prons:
-                print(word, pron, file=dict_file)
-        for name, variants in fillers:
-            for variant in variants:
-                print(name, variant, file=dict_file)
-        print(f"{UNK} SPN", file=dict_file)
-        print(f"{SIL} SIL", file=dict_file)
+        for word, phones in entries:
+            print(word, " ".join(phones), file=dict_file)
 
     # --- prepare_lang once, then one lang copy + graph per grammar ---
     data_dir = v_dir / "data"
     lang_dir = data_dir / "lang"
-    tools.run(
-        "bash",
-        [
-            str(tools.egs_utils_dir / "prepare_lang.sh"),
-            str(dict_local_dir),
-            UNK,
-            str(data_dir / "local" / "lang"),
-            str(lang_dir),
-        ],
-        cwd=v_dir,
+    prepare_lang(
+        Dictionary(
+            lexicon=tuple(entries),
+            silence_phones=read_phone_lines(model.phones_dir / "silence_phones.txt"),
+            nonsilence_phones=read_phone_lines(model.phones_dir / "nonsilence_phones.txt"),
+            optional_silence=(model.phones_dir / "optional_silence.txt")
+            .read_text(encoding="utf-8")
+            .strip(),
+        ),
+        lang_dir,
+        data_dir / "local" / "lang",
+        tools,
     )
 
     filler_words = [name for name, _ in fillers]

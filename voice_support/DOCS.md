@@ -44,9 +44,51 @@ choose a **Wake word sensitivity**:
 
 It changes only close calls: a wake word said clearly is accepted at every
 setting, and talk that sounds nothing like it is rejected at every setting.
-It applies to all your satellites at once, from the next wake word on. If
-neither direction helps, keep what your satellites hear (below) and send it
-to us.
+It applies to all your satellites at once, from the next wake word on. Not
+sure which? Keep and tag what your satellites hear (below), and the
+**Debug** page suggests one. If neither direction helps, send the
+recordings to us.
+
+If only one wake word is the trouble, pick it under **Each wake word** and
+give it a sensitivity of its own; the others keep the one above. Once you
+have tagged some of its recordings, the suggestion from them is shown there
+too. The steps were measured on Okay Nabu, and move Hey Jarvis and Hey
+Mycroft by the same amounts.
+
+## Confusables and pronunciations
+
+Each wake word comes with a list of phrases it must not be taken for, its
+_confusables_ ("okay now" for Okay Nabu, "hey jaws" for Hey Jarvis), and
+with the ways its words are said. When what a satellite heard fits a
+confusable better than the wake word, the wake word is refused.
+
+If one confusable keeps costing you real wake words, or something that is
+not on the list keeps waking your satellites, you can change them. Open
+**Voice Support** in the sidebar, go to **Settings**, and pick the wake word
+under **Each wake word**. A recording on the **Debug** page says which
+confusable refused it ("Sounded more like 'now'").
+
+- Press × on a confusable to take it out, and the arrow to put it back.
+- Type a phrase and press **Add** to add one. If it has a word the app does
+  not know, it asks how that word is said, as phonemes. **Phonemes you can
+  use** lists them, each with a common word it is in ("ɑ" as in "hot").
+- Under **Advanced: pronunciations**, add or take out pronunciations of the
+  wake word's own words the same way, for instance "jarvis" said without its
+  r. Change these only for a word the app never hears the way you say it: a
+  wrong one quietly costs wake words.
+
+What you add is shown in green and what you take out in red, struck
+through. Nothing changes until you press **Save**. The app then rebuilds that wake
+word and goes on checking with the old one until the new one is ready.
+**Reset** puts its confusables and pronunciations back as they came; its
+sensitivity stays.
+
+The lists that come with the app were tuned on recordings; your changes are
+not, so change one thing at a time and keep wake word audio (below) to see
+whether it helped. Taking a confusable out lets through more of what sounds
+like it. Your changes apply to all your satellites and are kept when the app
+restarts or is updated. If an update leaves one that no longer works, the
+page says so, and that wake word is checked as it came.
 
 ## When it gets a wake word wrong
 
@@ -71,6 +113,15 @@ the satellite that answered; open it to listen to the others. Tagging the row
 tags all of them. Each of the others says **Answered elsewhere**: it went
 back to sleep because a satellite that heard you better answered, which is
 how it should be.
+
+Once you have tagged some, **Sensitivity from your tags** shows what each
+wake word sensitivity would have done with them: how many it gets right,
+how many false wakes it lets through and how many wake words it misses. When
+another sensitivity gets at least two more of them right than the one you
+use, it says so, and **Use** gives that wake word that sensitivity. It needs
+at least 5 recordings tagged **Wake word** and 5 tagged **Not it**: tag the
+ones it got right too, not only its mistakes, or it can't tell what a change
+would cost. Recordings kept before this version can't be counted.
 
 **Download** makes a zip of the recordings, all of them or only the ones you
 tagged, with your tags and everything the app knew about each. That zip is

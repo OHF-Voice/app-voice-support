@@ -53,12 +53,146 @@ export interface WakeDebugState {
 /** How readily a close call is let through (``verify.SENSITIVITIES``). */
 export type Sensitivity = "fewer_false_wakes" | "balanced" | "fewer_misses";
 
+/** A wake word and the sensitivity it was given of its own. */
+export interface WakeWordSensitivity {
+  id: string;
+  phrase: string;
+  /** ``null``: the app's. */
+  sensitivity: Sensitivity | null;
+}
+
+/** What one sensitivity would have made of the tagged recordings. */
+export interface SensitivityOutcome {
+  right: number;
+  false_wakes: number;
+  missed: number;
+}
+
+/** One wake word's tagged recordings, judged again at each sensitivity from
+ * the scores kept with them (``wake_debug.suggest_sensitivity``). A wake word
+ * several satellites heard counts once. */
+export interface SensitivitySuggestion {
+  wake_word_id: string;
+  phrase: string;
+  tagged: number;
+  /** Of ``tagged``, those whose verdict could be judged again. */
+  checked: number;
+  /** Kept by an older version, or never decoded. */
+  skipped: number;
+  /** Of ``checked``, tagged ``wake_word``. */
+  wake_words: number;
+  not_wake_words: number;
+  current: Sensitivity;
+  steps: Record<Sensitivity, SensitivityOutcome>;
+  /** Another sensitivity that gets clearly more right; ``null`` for none. */
+  suggested: Sensitivity | null;
+  /** Of each tag, the fewest a suggestion is made from. */
+  min_each: number;
+}
+
 export interface SettingsState {
+  /** The app's: every wake word's but one given its own. */
   sensitivity: Sensitivity;
   /** In order, from fewest false wakes to fewest misses. */
   sensitivities: Sensitivity[];
   /** False when the app has no wake words to verify, so nothing to tune. */
   adjustable: boolean;
+  wake_words: WakeWordSensitivity[];
+}
+
+// ----------------------------------------------------------------------
+// Wake words: confusables, pronunciations, and the second opinion's words
+// (``wake_editor.py``)
+
+/** Changes to one list wake.yaml gives: entries taken out (by their text)
+ * and entries added after the rest. */
+export interface ListEdit {
+  added: string[];
+  removed: string[];
+}
+
+/** A person's changes to one wake word, as the server keeps them. */
+export interface WakeWordEdit {
+  confusables?: ListEdit;
+  /** By word. */
+  pronunciations?: Record<string, ListEdit>;
+  /** How Parakeet spells the wake word. */
+  spellings?: ListEdit;
+  /** Parakeet's rivals for it. */
+  rivals?: ListEdit;
+}
+
+export interface ConfusableView {
+  text: string;
+  /** In wake.yaml, as against added here. */
+  shipped: boolean;
+  /** Shipped, and taken out. */
+  removed: boolean;
+}
+
+/** The words of Parakeet's second opinion on a wake word. */
+export interface SecondOpinionView {
+  /** How Parakeet spells the wake word: the first one in use is the one
+   * its second opinion scores; all of them place where the wake word ends. */
+  spellings: ConfusableView[];
+  /** Near misses that keep a refusal the score alone would overturn. */
+  rivals: ConfusableView[];
+}
+
+export interface PronunciationView {
+  /** Space-separated phonemes, e.g. ``n ˈæ b u``. */
+  phonemes: string;
+  /** From wake.yaml or the model's lexicon, as against added here. */
+  shipped: boolean;
+  removed: boolean;
+}
+
+export interface WordView {
+  word: string;
+  /** A word of the wake phrase, rather than one a confusable needed. */
+  in_phrase: boolean;
+  pronunciations: PronunciationView[];
+}
+
+export interface WakeWordView {
+  id: string;
+  phrase: string;
+  /** Some edit of it is in use. */
+  edited: boolean;
+  /** An edit of it is being built. */
+  building: boolean;
+  /** Why its saved edit is not in use, when it is not. */
+  error: string | null;
+  confusables: ConfusableView[];
+  words: WordView[];
+  /** ``null``: Parakeet gives no second opinion on it. */
+  second_opinion: SecondOpinionView | null;
+  edit: WakeWordEdit;
+}
+
+/** One sound a pronunciation may use, and how it is said in a word. */
+export interface PhonemeView {
+  /** The sound and its stressed forms, e.g. ``["ɑ", "ˈɑ", "ˌɑ"]``. */
+  symbols: string[];
+  /** A common word with the sound, when there is one. */
+  example: string | null;
+  /** How the model's lexicon says ``example``, e.g. ``h ˈɑ t``. */
+  pronunciation: string | null;
+}
+
+export interface WakeWordsState {
+  /** False when this install cannot build graphs, or keep edits. */
+  editable: boolean;
+  /** Every sound a pronunciation may use, in the model's order. */
+  phonemes: PhonemeView[];
+  wake_words: WakeWordView[];
+}
+
+/** One word of a phrase, and how the wake word would say it; none for a
+ * word that needs a pronunciation given. */
+export interface LookedUpWord {
+  word: string;
+  pronunciations: string[];
 }
 
 /** What a person says a recording holds; null until someone has listened. */

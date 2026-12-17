@@ -25,7 +25,7 @@ os.environ.setdefault("ORT_DISABLE_TELEMETRY", "1")
 
 from aiohttp import web
 
-from . import NAME, __version__, cpu, vad
+from . import NAME, __version__, cpu, vad, wake_edits
 from .downloads import default_models_dir, ensure_model
 from .mdns import Advertiser
 from .server import build_app
@@ -181,10 +181,14 @@ def main() -> None:
 
 
 async def _run(args: argparse.Namespace) -> None:
+    data_dir = Path(args.data_dir) if args.data_dir else _default_data_dir()
+    _ensure_temp_dir(data_dir)
     verifier = load_verifier(
         Path(args.wake_config) if args.wake_config else None,
         Path(args.train_dir) if args.train_dir else None,
         split=args.split,
+        # The image's graphs are built as wake.yaml has them, never edited.
+        edits_dir=None if args.build_graphs else data_dir,
     )
     try:
         await verifier.start()
@@ -210,8 +214,6 @@ async def _run(args: argparse.Namespace) -> None:
     vad.preload()
     _LOGGER.debug("Detectors ready in %.0f ms", (time.monotonic() - began) * 1000)
 
-    data_dir = Path(args.data_dir) if args.data_dir else _default_data_dir()
-    _ensure_temp_dir(data_dir)
     wake_config = Path(args.wake_config) if args.wake_config else None
     settings = Settings(data_dir / SETTINGS_FILE, verifier)
     await asyncio.to_thread(settings.load)
@@ -227,7 +229,11 @@ async def _run(args: argparse.Namespace) -> None:
     wake_debug = WakeDebug(
         data_dir / WAKE_DEBUG_FOLDER,
         about=about,
-        config_files=[wake_config] if wake_config is not None else [],
+        # With a person's edits to it, from the Settings page, when there
+        # are any: the recordings were checked with both.
+        config_files=(
+            [wake_config, data_dir / wake_edits.FILE] if wake_config is not None else []
+        ),
     )
     await asyncio.to_thread(wake_debug.load)
 
@@ -247,7 +253,12 @@ async def _run(args: argparse.Namespace) -> None:
             _LOGGER.warning("The page is not built (%s)", _FRONTEND)
         ui_runner = web.AppRunner(
             build_ui_app(
-                wake_debug, frontend, __version__, args.ui_trusted_proxy, settings=settings
+                wake_debug,
+                frontend,
+                __version__,
+                args.ui_trusted_proxy,
+                settings=settings,
+                wake_editor=_wake_editor(verifier),
             ),
             access_log=None,
         )
@@ -281,6 +292,18 @@ async def _run(args: argparse.Namespace) -> None:
         await verifier.stop()
 
 
+def _wake_editor(verifier: Verifier):
+    """The page's wake word editor, for a verifier that has wake words to
+    edit."""
+    from .wake_kaldi import KaldiVerifier
+
+    if not isinstance(verifier, KaldiVerifier) or not verifier.wake_words:
+        return None
+    from .wake_editor import WakeEditor
+
+    return WakeEditor(verifier)
+
+
 async def _attach_ctc(verifier: Verifier, models_dir: Path) -> None:
     """Download Parakeet's CTC model if it is not there, and hand it over."""
     folder = await ensure_model(models_dir)
@@ -294,7 +317,8 @@ async def _attach_ctc(verifier: Verifier, models_dir: Path) -> None:
     except Exception:  # pylint: disable=broad-except
         _LOGGER.exception("Cannot load %s; verifying with Kaldi alone", folder)
         return
-    verifier.attach_ctc(ctc)
+    # Edited wake words' graphs are built as it is attached.
+    await asyncio.to_thread(verifier.attach_ctc, ctc)
     _LOGGER.info(
         "Second opinion and placement ready (%.1f s)", time.monotonic() - began
     )

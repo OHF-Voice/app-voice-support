@@ -1,5 +1,27 @@
 # Changelog
 
+## Unreleased
+
+- **Each wake word** on the **Settings** page: pick one to give it a
+  **sensitivity of its own** (the others keep the app's), with the one its
+  tagged recordings suggest, and to edit its **confusables**: take out a
+  phrase it keeps being refused for ("hey jaws" for Hey Jarvis), or add one
+  it keeps being taken for. How its words are said is under **Advanced:
+  pronunciations**. The app rebuilds that wake word while the old one goes
+  on working, keeps the change across restarts and updates, and **Reset**
+  puts it back as it came. The image is about 14 MB larger for the tools
+  that rebuild a wake word. A debug export carries the changes beside
+  `wake.yaml`.
+- **Sensitivity from your tags** on the **Debug** page: once you have
+  tagged recordings, it shows how many each sensitivity would have got
+  right, and suggests another when it gets at least two more right than the
+  one in use, with a button to use it. It works the recordings out again
+  from the scores kept with them, so it is instant and exact: on 258 tagged
+  recordings replayed at every sensitivity, it agreed with all 774 replays.
+  Of the households in them, it suggests **Fewer false wakes** for one
+  (16 of 24 right instead of 12) and **Fewer misses** for another (31 of 43
+  instead of 26), and leaves three as they are.
+
 ## 0.4.0
 
 - "Okay Nabu" is checked more closely. A wake word the first check refused

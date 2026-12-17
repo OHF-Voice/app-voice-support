@@ -1,7 +1,8 @@
 /**
  * The wake word sensitivity, on the Settings page: three steps from fewer
  * false wakes to fewer misses, applied by the server as soon as one is
- * picked (``settings.py``). Only shown when there are wake words to verify.
+ * picked (``settings.py``). A wake word's own is set with the rest of it,
+ * in ``voice-wake-words.ts``. Only shown when there are wake words to verify.
  */
 import { consume } from "@lit/context";
 import { css, html, LitElement, nothing } from "lit";

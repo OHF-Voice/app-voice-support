@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import type { Recording } from "../src/api/types.js";
+import type { Recording, SettingsState } from "../src/api/types.js";
 import { makeLocalize } from "../src/common/localize.js";
 import { reasonText } from "../src/util/format.js";
 import {
@@ -12,6 +12,7 @@ import {
   matches,
   members,
   NO_FILTERS,
+  suggestionKey,
   upsert,
   waveformMarks,
 } from "../src/util/recordings.js";
@@ -362,5 +363,32 @@ describe("reasonText", () => {
     expect(reasonText(refused({ reason: "something_new" }), localize)).toBe(
       "something_new"
     );
+  });
+});
+
+describe("suggestionKey", () => {
+  const settings = (
+    own: SettingsState["wake_words"][number]["sensitivity"]
+  ): SettingsState => ({
+    sensitivity: "balanced",
+    sensitivities: ["fewer_false_wakes", "balanced", "fewer_misses"],
+    adjustable: true,
+    wake_words: [{ id: "okay_nabu", phrase: "okay nabu", sensitivity: own }],
+  });
+
+  it("changes with a tag or a sensitivity, not with an untagged recording", () => {
+    const tagged = recording({ tag: "wake_word" });
+    const untagged = recording();
+    const key = suggestionKey([tagged, untagged], settings(null));
+    expect(suggestionKey([untagged, tagged], settings(null))).toBe(key);
+    expect(suggestionKey([tagged], settings(null))).toBe(key);
+    expect(suggestionKey([tagged, recording()], settings(null))).toBe(key);
+    expect(suggestionKey([{ ...tagged, tag: "not_wake_word" }], settings(null))).not.toBe(
+      key
+    );
+    expect(suggestionKey([tagged], settings("fewer_misses"))).not.toBe(key);
+    expect(
+      suggestionKey([tagged], { ...settings(null), sensitivity: "fewer_misses" })
+    ).not.toBe(key);
   });
 });
