@@ -186,12 +186,23 @@ WAKE_WORDS: dict[str, WakeWordCtc] = {
         overrides=OVERRIDABLE | {"confusable"},
         veto_any=2.0,
     ),
+    # The threshold is voice-incubator's. The veto is from one household's
+    # 327 tagged recordings (35 wake words, 292 not; 21 and 283 once the
+    # copies other satellites heard are counted once), the only Hey Mycroft
+    # measured here. Its detector fired on Hey Mycroft about 20 times a day
+    # when nobody said it; Kaldi refused all but 4 of those, which Parakeet
+    # scored 1.80-2.26, against 1.63 at most for the real wake words Kaldi
+    # accepted but one (3.28). Above 1.75 refuses all 4 and that one: 21 of
+    # 21 spoken wake words served and 3 of 283 false wakes before, 20 and 0
+    # with it, at every sensitivity. Above 2.0, as for the others, refused
+    # only one of the 3 for the same cost.
     "hey_mycroft": WakeWordCtc(
         spellings=(
             "hey mycroft", "hey my craft", "hey microsoft", "hi mycroft",
             "hey my croft",
         ),
         threshold=1.2,
+        veto_any=1.75,
     ),
 }
 
