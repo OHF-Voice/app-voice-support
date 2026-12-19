@@ -79,7 +79,11 @@ real wake words are clear of that margin; most near misses Kaldi accepts are
 not. A Hey Jarvis that Kaldi accepts is refused above 2.0 only: that
 household's 3 false wakes scored 2.13-2.71, its real wake words Kaldi
 accepted 1.38 at most. There is no Hey Jarvis corpus to check that against
-yet.
+yet. A Hey Mycroft that Kaldi accepts is refused above 1.75: in the one
+household that sent us Hey Mycroft, its detector fired about 20 times a day
+when nobody said it. Kaldi accepted 4 of those, which Parakeet scored
+1.80-2.26, against 1.63 at most for all but one (3.28) of the real wake words
+Kaldi accepted.
 
 The thresholds move with the sensitivity a person picks on the app's page
 (`voice/settings.py`, stored in `<data>/settings.json`). Measured on 1,868

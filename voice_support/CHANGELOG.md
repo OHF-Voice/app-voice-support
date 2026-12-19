@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **Fewer false wakes on "Hey Mycroft".** The second opinion now also
+  refuses a Hey Mycroft the first check accepted when it is sure that was
+  not it, as it already does for Okay Nabu and Hey Jarvis. In the one
+  household that sent us Hey Mycroft recordings, the satellites heard "Hey
+  Mycroft" about 20 times a day when nobody said it. The app already
+  refused all but 3 of those 283; it now refuses those 3 as well, and still
+  answers 20 of the 21 times it was really said, against 21 before. That
+  household is all we have measured Hey Mycroft on so far.
 - **Each wake word** on the **Settings** page: pick one to give it a
   **sensitivity of its own** (the others keep the app's), with the one its
   tagged recordings suggest, and to edit its **confusables**: take out a

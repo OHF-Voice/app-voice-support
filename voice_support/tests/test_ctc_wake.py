@@ -5,6 +5,7 @@ The model itself is scripted: what is tested is who holds it when.
 """
 
 import asyncio
+import dataclasses
 import sys
 import threading
 import time
@@ -97,16 +98,20 @@ class Ratio:
         return ctc_wake.RatioVerdict(self.score <= limit, self.score)
 
 
-def scored(score, wake_id="okay_nabu"):
-    """A CtcWake with the shipped settings for ``wake_id`` whose second
-    opinion scores every window ``score``."""
+def scored(score, wake_id="okay_nabu", settings=None):
+    """A CtcWake with the shipped settings for ``wake_id`` (or ``settings``)
+    whose second opinion scores every window ``score``."""
     wake = ctc_wake.CtcWake(model=None, wake_words={})
-    wake.wake_words = {wake_id: ctc_wake.WAKE_WORDS[wake_id]}
+    wake.wake_words = {wake_id: settings or ctc_wake.WAKE_WORDS[wake_id]}
     wake._ratios = {wake_id: Ratio(score)}
     return wake
 
 
 ENCODED = ctc_wake.Encoded(log_probs=None, frame_seconds=0.08)
+
+NO_VETO = dataclasses.replace(ctc_wake.WAKE_WORDS["hey_mycroft"], veto_any=None)
+"""A wake word the second opinion only overturns refusals for, as Hey
+Mycroft was before its veto."""
 
 
 def test_okay_nabu_lets_parakeet_overturn_a_confusable_and_veto():
@@ -119,9 +124,21 @@ def test_hey_jarvis_lets_parakeet_overturn_a_confusable_and_veto():
     assert scored(0.5, "hey_jarvis").vetoes("hey_jarvis")
 
 
-def test_hey_mycroft_keeps_kaldi_confusables_and_has_no_veto():
+def test_hey_mycroft_keeps_kaldi_confusables_and_vetoes():
     assert scored(0.5, "hey_mycroft").overrides("hey_mycroft") == {"last", "prefix"}
-    assert not scored(0.5, "hey_mycroft").vetoes("hey_mycroft")
+    assert scored(0.5, "hey_mycroft").vetoes("hey_mycroft")
+
+
+async def test_hey_mycroft_vetoes_only_above_its_any_limit():
+    from voice.verify import FEWER_FALSE_WAKES, FEWER_MISSES
+
+    # Its false wakes scored 1.80-2.26; the real wake words Kaldi accepted,
+    # 1.63 at most but one
+    for sensitivity in (FEWER_FALSE_WAKES, FEWER_MISSES):
+        assert (await scored(1.8, "hey_mycroft").veto("hey_mycroft", None, ENCODED, sensitivity)).overturned
+        assert not (await scored(1.63, "hey_mycroft").veto("hey_mycroft", 0.06, ENCODED, sensitivity)).overturned
+    assert (await scored(2.26, "hey_mycroft").veto("hey_mycroft", -0.1, ENCODED)).overturned
+    assert not (await scored(1.75, "hey_mycroft").veto("hey_mycroft", 0.06, ENCODED)).overturned
 
 
 async def test_hey_jarvis_vetoes_only_above_its_any_limit():
@@ -189,7 +206,7 @@ async def test_the_sensitivity_moves_the_veto_but_not_the_any_limit():
 
 
 async def test_a_wake_word_without_a_veto_gets_none():
-    assert await scored(3.0, "hey_mycroft").veto("hey_mycroft", 0.1, ENCODED) is None
+    assert await scored(3.0, "hey_mycroft", NO_VETO).veto("hey_mycroft", 0.1, ENCODED) is None
 
 
 class RivalRatio:
@@ -237,7 +254,7 @@ async def test_a_kept_verdict_is_judged_again_as_it_would_have_been():
     from voice.verify import BALANCED, SENSITIVITIES
 
     checked = 0
-    for wake_id in ("okay_nabu", "hey_jarvis"):
+    for wake_id in ("okay_nabu", "hey_jarvis", "hey_mycroft"):
         for score in (None, 0.8, 0.95, 1.05, 1.15, 1.25, 1.35, 1.45, 1.6, 1.67, 1.69, 1.72, 1.9, 2.1):
             for rival_margin in (None, -0.2, 0.25, 0.35):
                 for margin in (None, -0.1, 0.0, 0.029, 0.03, 0.2):
@@ -262,9 +279,11 @@ def test_a_verdict_kept_without_its_score_cannot_be_judged_again():
     assert wake.judged_at("okay_nabu", {"accepted": False, "rejected_by": "confusable"}, FEWER_MISSES) is None
     # Never scored, and never would be: Kaldi's verdict at every sensitivity
     assert wake.judged_at("okay_nabu", {"accepted": False, "rejected_by": "short"}, FEWER_MISSES) is False
-    mycroft = scored(1.0, "hey_mycroft")
+    mycroft = scored(1.0, "hey_mycroft", NO_VETO)
     assert mycroft.judged_at("hey_mycroft", {"accepted": True}, FEWER_MISSES) is True
     assert mycroft.judged_at("hey_mycroft", {"accepted": False, "rejected_by": "confusable"}, FEWER_MISSES) is False
+    # Accepted before Hey Mycroft had a veto, so never scored
+    assert scored(1.0, "hey_mycroft").judged_at("hey_mycroft", {"accepted": True}, FEWER_MISSES) is None
     # Not a Kaldi verdict, or one that failed
     assert wake.judged_at("okay_nabu", {}, FEWER_MISSES) is None
     assert wake.judged_at("okay_nabu", {"accepted": False, "error": "decode failed"}, FEWER_MISSES) is None
