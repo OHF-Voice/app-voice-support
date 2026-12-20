@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import logging
 from abc import ABC, abstractmethod
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -51,6 +52,17 @@ class VerifyRequest:
     satellite_id: str | None = None
     wake_word_audio_ms: int = 0
     """The detection sits at the end of this much of the window."""
+
+    arrived: float | None = None
+    """When the run reached the app, on ``time.monotonic``'s clock: what the
+    verifier may still take is counted from here, since Home Assistant
+    accepts a detection it has no verdict for after 2 s. None when nobody is
+    waiting (a recording replayed), and then nothing is cut short."""
+
+    held_up: Callable[[], int] | None = None
+    """How many other satellites' runs a slower verdict would hold up, asked
+    when the verifier is about to take longer: they heard the same wake word
+    and are verified after this one, or beside it (``arbitration.py``)."""
 
 
 @dataclass(frozen=True)

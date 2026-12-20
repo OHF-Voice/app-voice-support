@@ -159,6 +159,15 @@ class Utterance:
         candidates = [h for h in self.heard.values() if h.state in states]
         return max(candidates, key=Heard.rank, default=None)
 
+    def held_up(self, key: str) -> int:
+        """How many other runs a slower verdict for ``key`` holds up: those
+        waiting their turn behind it, and those at the decoder beside it."""
+        return sum(
+            1
+            for other, heard in self.heard.items()
+            if other != key and heard.state in (State.WAITING, State.VERIFYING)
+        )
+
     def reason(self) -> str:
         """Why a run that does not answer doesn't."""
         return REFUSED_ELSEWHERE if self.refused_by is not None else ANSWERED_ELSEWHERE

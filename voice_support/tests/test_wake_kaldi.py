@@ -15,6 +15,8 @@ of Kaldi binaries and model data that staging brings in, or the CTC model.
 
 import asyncio
 import sys
+import time
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -39,6 +41,7 @@ from voice.wake_kaldi import (  # noqa: E402
     OVERTURNED_BEFORE_DETECTION,
     PLACEMENT,
     RATIO_WINDOW_MS,
+    SECOND_LOOK_BY,
     TAIL_MS,
     VETOED,
     KaldiVerifier,
@@ -101,8 +104,8 @@ class Verifier(KaldiVerifier):
         return self._results.pop(0)
 
 
-async def verify(verifier, audio_ms, final=False):
-    return await verifier.verify(REQUEST, bytes(ms_to_bytes(audio_ms)), final)
+async def verify(verifier, audio_ms, final=False, request=REQUEST):
+    return await verifier.verify(request, bytes(ms_to_bytes(audio_ms)), final)
 
 
 def test_knows_spoken_alias_of_versioned_model():
@@ -322,7 +325,10 @@ class Ctc:
     placement. An encoding stands for the audio it was given: its length.
     ``vetoed`` None is a wake word it has no veto for."""
 
-    def __init__(self, overturned=False, placed=0.9, overrides=OVERRIDABLE, vetoed=None):
+    def __init__(
+        self, overturned=False, placed=0.9, overrides=OVERRIDABLE, vetoed=None, second_look=False
+    ):
+        self.second_look = second_look
         self.overturned = overturned
         self.placed = placed
         self._overrides = frozenset(overrides)
@@ -341,13 +347,23 @@ class Ctc:
     def vetoes(self, wake_id):
         return self.vetoed is not None
 
+    def looks_again(self, wake_id):
+        return self.second_look
+
+    def without_lead(self, encoded, seconds):
+        return encoded - ms_to_bytes(seconds * 1000)
+
     async def encode(self, stage, pcm):
         self.encoded.append((stage, len(pcm)))
         return len(pcm)
 
     async def second_opinion(self, wake_id, rejected_by, encoded, sensitivity=BALANCED):
         self.judged.append((rejected_by, encoded, sensitivity))
-        return RatioVerdict(self.overturned, score=1.0 if self.overturned else 2.0)
+        # A list is one answer per window asked about, in order.
+        overturned = (
+            self.overturned.pop(0) if isinstance(self.overturned, list) else self.overturned
+        )
+        return RatioVerdict(overturned, score=1.0 if overturned else 2.0)
 
     async def veto(self, wake_id, margin, encoded, sensitivity=BALANCED):
         self.vetoes_asked.append((margin, encoded, sensitivity))
@@ -488,6 +504,190 @@ async def test_a_second_opinion_can_keep_a_refusal():
     assert answer.reason == "prefix"
     assert answer.wake_word_audio_ms is None
     assert ctc.places == []
+
+
+@pytest.mark.asyncio
+async def test_a_refusal_is_looked_at_again_a_little_later():
+    # Kaldi refuses both windows; Parakeet keeps the first and overturns the second
+    ctc = Ctc(overturned=[False, True], placed=0.95, second_look=True)
+    verifier = Verifier(
+        [
+            result(False, split=0.5, rejected_by="prefix"),
+            result(False, split=0.6, rejected_by="last"),
+        ],
+        split=SPLIT_PLACED,
+        ctc=ctc,
+    )
+    answer = await verify(verifier, PREROLL_MS + TAIL_MS)
+
+    assert answer.accepted
+    assert answer.reason == "overturned_last"
+    assert answer.detail["first_look"]["reason"] == "prefix"
+    # Both windows whole, the later one TAIL_MS on, and Parakeet asked of each
+    assert verifier.windows == [PREROLL, PREROLL]
+    assert [refusal for refusal, _, _ in ctc.judged] == ["prefix", "last"]
+    # The later window's opinion is placement's encoding without its lead:
+    # one encoding of the first window, one of placement's slice, no third
+    assert [stage for stage, _ in ctc.encoded] == [OPINION, PLACEMENT]
+    assert ctc.judged[1][1] == ms_to_bytes(min(RATIO_WINDOW_MS, PREROLL_MS + TAIL_MS))
+
+
+@pytest.mark.asyncio
+async def test_the_second_look_does_not_wait_for_a_pinned_phrase():
+    # The phrase is nowhere near the window's edge, and it is still looked at again
+    ctc = Ctc(overturned=False, second_look=True)
+    verifier = Verifier(
+        [result(False, split=0.4, rejected_by="prefix"), result(True, split=0.7)],
+        split=SPLIT_PLACED,
+        ctc=ctc,
+    )
+    answer = await verify(verifier, PREROLL_MS + TAIL_MS)
+
+    assert answer.accepted
+    assert answer.reason is None
+    assert answer.detail["offset_ms"] == TAIL_MS
+
+
+@pytest.mark.asyncio
+async def test_the_second_look_asks_for_the_audio_it_needs():
+    ctc = Ctc(overturned=False, second_look=True)
+    verifier = Verifier(
+        [result(False, split=0.4, rejected_by="prefix")], split=SPLIT_PLACED, ctc=ctc
+    )
+    answer = await verify(verifier, PREROLL_MS + 100)
+
+    assert isinstance(answer, MoreAudio)
+    assert answer.ms == TAIL_MS - 100
+    assert verifier.windows == [PREROLL]
+
+
+@pytest.mark.asyncio
+async def test_a_run_that_ended_is_not_looked_at_again():
+    ctc = Ctc(overturned=False, second_look=True)
+    verifier = Verifier(
+        [result(False, split=0.4, rejected_by="prefix")], split=SPLIT_PLACED, ctc=ctc
+    )
+    answer = await verify(verifier, PREROLL_MS + 100, final=True)
+
+    assert not answer.accepted
+    assert answer.reason == "prefix"
+    assert verifier.windows == [PREROLL]
+
+
+@pytest.mark.asyncio
+async def test_a_refusal_that_came_late_is_not_looked_at_again():
+    # Home Assistant accepts what it has no verdict for after 2 s
+    ctc = Ctc(overturned=False, second_look=True)
+    verifier = Verifier(
+        [result(False, split=0.4, rejected_by="prefix"), result(True, split=0.7)],
+        split=SPLIT_PLACED,
+        ctc=ctc,
+    )
+    late = replace(REQUEST, arrived=time.monotonic() - SECOND_LOOK_BY - 0.1)
+    answer = await verify(verifier, PREROLL_MS + TAIL_MS, request=late)
+
+    assert not answer.accepted
+    assert answer.reason == "prefix"
+    assert answer.detail["no_second_look"].startswith("refused after")
+    assert verifier.windows == [PREROLL]
+
+
+@pytest.mark.asyncio
+async def test_a_refusal_another_satellite_waits_on_is_not_looked_at_again():
+    ctc = Ctc(overturned=False, second_look=True)
+    verifier = Verifier(
+        [result(False, split=0.4, rejected_by="prefix"), result(True, split=0.7)],
+        split=SPLIT_PLACED,
+        ctc=ctc,
+    )
+    request = replace(REQUEST, arrived=time.monotonic(), held_up=lambda: 1)
+    answer = await verify(verifier, PREROLL_MS + TAIL_MS, request=request)
+
+    assert not answer.accepted
+    assert answer.detail["no_second_look"] == "1 more waiting"
+    assert verifier.windows == [PREROLL]
+
+
+@pytest.mark.asyncio
+async def test_a_phrase_against_the_edge_is_looked_at_again_whoever_waits():
+    """The slide has always decoded it again, so this costs no time it did
+    not: late, or with another satellite waiting, it is still looked at."""
+    ctc = Ctc(overturned=False, second_look=True)
+    pinned = PREROLL_MS / 1000 - 0.01
+    verifier = Verifier(
+        [result(False, split=pinned, rejected_by="last"), result(True, split=0.7)],
+        split=SPLIT_PLACED,
+        ctc=ctc,
+    )
+    late = time.monotonic() - SECOND_LOOK_BY - 0.1
+    request = replace(REQUEST, arrived=late, held_up=lambda: 1)
+    answer = await verify(verifier, PREROLL_MS + TAIL_MS, request=request)
+
+    assert answer.accepted
+    assert "no_second_look" not in answer.detail
+    assert len(verifier.windows) == 2
+
+
+@pytest.mark.asyncio
+async def test_a_refusal_that_came_in_time_is_looked_at_again():
+    ctc = Ctc(overturned=False, second_look=True)
+    verifier = Verifier(
+        [result(False, split=0.4, rejected_by="prefix"), result(True, split=0.7)],
+        split=SPLIT_PLACED,
+        ctc=ctc,
+    )
+    request = replace(REQUEST, arrived=time.monotonic(), held_up=lambda: 0)
+    answer = await verify(verifier, PREROLL_MS + TAIL_MS, request=request)
+
+    assert answer.accepted
+    assert verifier.windows == [PREROLL, PREROLL]
+
+
+@pytest.mark.asyncio
+async def test_two_refusals_stand():
+    ctc = Ctc(overturned=False, second_look=True)
+    verifier = Verifier(
+        [
+            result(False, split=0.4, rejected_by="prefix"),
+            result(False, split=0.6, rejected_by="confusable", confusable_words="okay now"),
+        ],
+        split=SPLIT_PLACED,
+        ctc=ctc,
+    )
+    answer = await verify(verifier, PREROLL_MS + TAIL_MS)
+
+    assert not answer.accepted
+    # The later window is the one reported: it holds more of what was said
+    assert answer.reason == "confusable"
+    assert answer.detail["first_look"]["reason"] == "prefix"
+    assert answer.wake_word_audio_ms is None
+
+
+@pytest.mark.asyncio
+async def test_a_veto_is_looked_at_again_too():
+    ctc = Ctc(vetoed=True, second_look=True)
+    verifier = Verifier(
+        [result(True, split=0.8, confusable_margin=0.05), result(True, split=0.9)],
+        split=SPLIT_PLACED,
+        ctc=ctc,
+    )
+    answer = await verify(verifier, PREROLL_MS + TAIL_MS)
+
+    assert not answer.accepted
+    assert answer.reason == VETOED
+    assert len(ctc.vetoes_asked) == 2
+    assert answer.detail["first_look"]["reason"] == VETOED
+
+
+@pytest.mark.asyncio
+async def test_an_acceptance_is_not_looked_at_again():
+    ctc = Ctc(second_look=True)
+    verifier = Verifier([result(True, split=0.8)], split=SPLIT_PLACED, ctc=ctc)
+    answer = await verify(verifier, PREROLL_MS + TAIL_MS)
+
+    assert answer.accepted
+    assert verifier.windows == [PREROLL]
+    assert "first_look" not in answer.detail
 
 
 @pytest.mark.asyncio
