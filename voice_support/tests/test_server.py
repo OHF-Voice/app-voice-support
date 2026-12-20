@@ -85,13 +85,24 @@ def run(coro):
     return asyncio.run(coro)
 
 
-async def _run(verifier, start=None, command_ms=0, chunk_ms=100, pause=0.0):
+async def _run(
+    verifier,
+    start=None,
+    command_ms=0,
+    chunk_ms=100,
+    pause=0.0,
+    pause_seconds=None,
+    chunk_gap=0.0,
+):
     """One whole run, returning every event the app sent. The app closes, not
-    the client, which is how a test knows the run is over."""
+    the client, which is how a test knows the run is over. ``chunk_gap``
+    spaces the command's chunks out, as a satellite streaming live does."""
     if start is None:
         start = RunStart(wake_word_phrase="okay nabu", wake_word_audio_ms=WAKE_MS)
 
-    server = TestServer(build_app(verifier, "Voice", "0.1.0"))
+    server = TestServer(
+        build_app(verifier, "Voice", "0.1.0", pause_seconds=pause_seconds)
+    )
     await server.start_server()
     try:
         async with ClientSession() as session:
@@ -103,6 +114,8 @@ async def _run(verifier, start=None, command_ms=0, chunk_ms=100, pause=0.0):
                     await asyncio.sleep(pause)
                 for _ in range(command_ms // chunk_ms):
                     await websocket.send_bytes(pcm(chunk_ms))
+                    if chunk_gap:
+                        await asyncio.sleep(chunk_gap)
                 await websocket.send_json({"type": "audio-end"})
 
                 return [
@@ -1037,3 +1050,126 @@ def test_a_long_preroll_does_not_set_the_level(monkeypatch):
     )
 
     assert seen[0] == ms_to_bytes(vad.WAKE_SECONDS * 1000)
+
+
+# ----------------------------------------------------------------------
+# A pause after the wake word
+
+
+def _endpointer(probabilities, pause_seconds=0.8):
+    return vad.Endpointer(
+        vad.for_silence_seconds(0.7, pause_seconds),
+        detector=ScriptedDetector(probabilities),
+    )
+
+
+def _feed_until_due(endpointer, limit_ms=3000):
+    """Feed 10 ms at a time, asking between chunks as the run does; the
+    elapsed seconds when the pause first falls due, or None."""
+    for _ in range(limit_ms // 10):
+        endpointer.process(pcm(10))
+        if endpointer.pause_due():
+            return endpointer.elapsed
+    return None
+
+
+def test_a_pause_falls_due_after_the_silence_asked_for():
+    assert _feed_until_due(_endpointer([0.0])) == pytest.approx(0.8)
+
+
+def test_no_pause_without_pause_seconds():
+    assert _feed_until_due(_endpointer([0.0], pause_seconds=None)) is None
+
+
+def test_a_command_already_begun_is_not_paused_over():
+    # Speech from the start: the command begins before the pause is due
+    assert _feed_until_due(_endpointer([1.0] * 30 + [0.0])) is None
+
+
+def test_something_that_sounded_like_speech_puts_the_pause_off():
+    # 0.1 s that sounded like speech, too short to begin the command, ending
+    # at 0.76 s: the pause waits for 0.15 s of quiet after it
+    endpointer = _endpointer([0.0] * 66 + [1.0] * 10 + [0.0])
+    assert _feed_until_due(endpointer) == pytest.approx(0.76 + 0.15)
+    assert endpointer.speech_started_at is None
+
+
+def test_a_pause_falls_due_once_and_a_reply_after_it_is_heard():
+    endpointer = _endpointer([0.0] * 80 + [1.0] * 30 + [0.0])
+    assert _feed_until_due(endpointer) == pytest.approx(0.8)
+    endpointer.prompted()
+    assert not endpointer.pause_due()
+    # Someone who speaks straight after it begins the command
+    for _ in range(30):
+        endpointer.process(pcm(10))
+    assert endpointer.speech_started_at == pytest.approx(0.8 + 0.2)
+    assert not endpointer.pause_due()
+
+
+def test_a_pause_tells_home_assistant_once(monkeypatch):
+    hears(monkeypatch, [0.0])
+
+    events = run(
+        _run(
+            FakeVerifier([Verdict(accepted=True)]),
+            start=RunStart(
+                wake_word_phrase="okay nabu",
+                wake_word_audio_ms=WAKE_MS,
+                silence_seconds=0.7,
+            ),
+            command_ms=8500,
+            chunk_ms=100,
+            pause_seconds=0.8,
+            chunk_gap=0.005,
+        )
+    )
+
+    assert [event["type"] for event in events] == [
+        "wake-word-end",
+        "stt-vad-waiting",
+        "stt-vad-end",
+    ]
+    # Asked at the newest audio, which arrives 100 ms at a time here
+    assert WAKE_MS + 800 <= events[1]["timestamp"] < WAKE_MS + 1100
+
+
+def test_speaking_straight_away_is_not_paused_over(monkeypatch):
+    hears(monkeypatch, [1.0] * 30 + [0.0])
+
+    events = run(
+        _run(
+            FakeVerifier([Verdict(accepted=True)]),
+            start=RunStart(
+                wake_word_phrase="okay nabu",
+                wake_word_audio_ms=WAKE_MS,
+                silence_seconds=0.7,
+            ),
+            command_ms=2000,
+            pause_seconds=0.8,
+            chunk_gap=0.005,
+        )
+    )
+
+    assert [event["type"] for event in events] == [
+        "wake-word-end",
+        "stt-vad-start",
+        "stt-vad-end",
+    ]
+
+
+def test_a_run_without_wake_word_audio_is_not_paused_over(monkeypatch):
+    # A button press, a follow-up, or a satellite that played its own sound
+    hears(monkeypatch, [0.0])
+
+    events = run(
+        _run(
+            FakeVerifier([]),
+            start=RunStart(wake_word_phrase="okay nabu", silence_seconds=0.7),
+            command_ms=8500,
+            chunk_ms=500,
+            pause_seconds=0.8,
+            chunk_gap=0.005,
+        )
+    )
+
+    assert [event["type"] for event in events] == ["stt-vad-end"]

@@ -97,14 +97,27 @@ class EndOfSpeech:
     no_speech_seconds: float = 8.0
     """With no speech by then, nothing was said."""
 
+    pause_seconds: float | None = None
+    """With no speech this long after the wake word, Home Assistant is told
+    the app is waiting for the command, so that it can ask for it. None never
+    tells it."""
 
-def for_silence_seconds(silence_seconds: float) -> EndOfSpeech:
+    pause_quiet_seconds: float = 0.15
+    """Nor anything called speech for this long before that. A command takes
+    ``speech_seconds`` to be sure of, and someone who has just begun one must
+    not be asked for it."""
+
+
+def for_silence_seconds(
+    silence_seconds: float, pause_seconds: float | None = None
+) -> EndOfSpeech:
     """Settings for the silence Home Assistant asked for."""
     return EndOfSpeech(
         silence_seconds=min(
             MAX_SILENCE_SECONDS,
             max(MIN_SILENCE_SECONDS, silence_seconds + SILENCE_SECONDS_OFFSET),
-        )
+        ),
+        pause_seconds=pause_seconds,
     )
 
 
@@ -289,6 +302,11 @@ class Endpointer:
         self.ended_at: float | None = None
         self.reason: str | None = None
         """Why it ended: "silence", "no_speech" or "max_seconds"."""
+        self.last_speech_at: float | None = None
+        """When a chunk was last called speech, in seconds from the split."""
+        self.prompted_at: float | None = None
+        """When Home Assistant was told the app is waiting, in seconds from
+        the split."""
         if warm:
             self._warm(warm)
 
@@ -346,6 +364,11 @@ class Endpointer:
                 settings.silence_threshold if self.speaking else settings.speech_threshold
             )
             if self.speaking:
+                if self.speech_started_at is None:
+                    _LOGGER.debug(
+                        "Speech-like chunk %.2fs in (p=%.2f)", self.elapsed, probability
+                    )
+                self.last_speech_at = self.elapsed
                 self.speech_seconds += seconds
                 self._run += seconds
                 if self.speech_started_at is None:
@@ -361,6 +384,32 @@ class Endpointer:
                     if self.silence_seconds >= settings.silence_seconds - 1e-9:
                         return self._end("silence")
         return False
+
+    def pause_due(self) -> bool:
+        """Whether Home Assistant should be told now that the app is waiting:
+        nobody has begun the command ``pause_seconds`` after the wake word,
+        and nothing sounded like it in the last ``pause_quiet_seconds``.
+
+        Asked between batches of audio, not within one, so that it is asked
+        at the newest audio: a batch that piled up while the wake word was
+        verified can hold the start of the command after the pause."""
+        settings = self.settings
+        if (
+            (settings.pause_seconds is None)
+            or (self.prompted_at is not None)
+            or (self.speech_started_at is not None)
+            or self.ended
+        ):
+            return False
+        if self.elapsed < settings.pause_seconds - 1e-9:
+            return False
+        return (self.last_speech_at is None) or (
+            self.elapsed - self.last_speech_at >= settings.pause_quiet_seconds - 1e-9
+        )
+
+    def prompted(self) -> None:
+        """Home Assistant was told: it is told once."""
+        self.prompted_at = self.elapsed
 
     def _end(self, reason: str) -> bool:
         self.ended_at = self.elapsed

@@ -3,6 +3,7 @@ page's server that plays, tags and archives it."""
 
 import asyncio
 import io
+import itertools
 import json
 import sys
 import wave
@@ -19,12 +20,20 @@ from voice.arbitration import Arbiter  # noqa: E402
 from voice.protocol import RunStart, WakeWordInfo, WakeWordRejected, ms_to_bytes  # noqa: E402
 from voice.server import build_app  # noqa: E402
 from voice.ui.server import BASE_PLACEHOLDER, build_ui_app  # noqa: E402
-from voice.verify import Verdict, Verifier  # noqa: E402
+from voice.verify import (  # noqa: E402
+    BALANCED,
+    FEWER_FALSE_WAKES,
+    FEWER_MISSES,
+    SENSITIVITIES,
+    Verdict,
+    Verifier,
+)
 from voice.wake_debug import (  # noqa: E402
     KEEP_AFTER_MS,
     Recording,
     WakeDebug,
     WakeDebugError,
+    suggest_sensitivity,
 )
 
 WAKE_MS = 1500
@@ -200,6 +209,20 @@ async def test_nothing_is_kept_with_debug_mode_off(tmp_path):
     await run_once(wake_debug, FakeVerifier(Verdict(accepted=True)))
     assert wake_debug.recordings() == []
     assert not (tmp_path / "wake_debug" / "recordings").exists()
+
+
+async def test_a_recording_says_the_sensitivity_its_wake_word_was_checked_at(tmp_path):
+    class Sensitive(FakeVerifier):
+        def describe(self):
+            return {"name": "fake", "sensitivity": self.sensitivity}
+
+    wake_debug = await wake_debug_on(tmp_path)
+    verifier = Sensitive()
+    verifier.set_wake_word_sensitivity("okay_nabu", "fewer_misses")
+    start = RunStart(satellite_id="far", wake_word_phrase="Okay Nabu", wake_word_audio_ms=100)
+    assert wake_debug.begin(start, verifier).verifier["sensitivity"] == "fewer_misses"
+    other = RunStart(satellite_id="far", wake_word_phrase="hey jarvis", wake_word_audio_ms=100)
+    assert wake_debug.begin(other, verifier).verifier["sensitivity"] == "balanced"
 
 
 async def test_a_satellite_told_another_answered_is_kept_without_a_verdict(tmp_path):
@@ -523,3 +546,109 @@ async def test_the_websocket_turns_it_on_and_pushes_what_changes(tmp_path, front
                 messages = [await websocket.receive_json() for _ in range(3)]
                 assert {"message_id": "1", "event": "wake_debug/removed", "data": [recording_id]} in messages
                 assert {"message_id": "7", "result": [recording_id]} in messages
+
+
+class ScriptedVerifier(FakeVerifier):
+    """Judges a kept verdict again by what its detail says it would have
+    been at each sensitivity: ``{"at": "ABM"}`` for accepted at fewer false
+    wakes, balanced and fewer misses alike, ``"-AA"`` for refused only at
+    fewer false wakes; no ``at``: cannot tell."""
+
+    def judged_at(self, wake_id, detail, sensitivity):
+        at = detail.get("at")
+        if at is None:
+            return None
+        return at[SENSITIVITIES.index(sensitivity)] != "-"
+
+
+_SERIAL = itertools.count(1)
+
+
+def tagged(tag, at, utterance=None):
+    return {
+        "id": f"20261214-120000-{next(_SERIAL):03d}-abcd",
+        "wake_word_id": "okay_nabu",
+        "utterance": utterance,
+        "tag": tag,
+        "verdict": None if at is False else {"detail": {} if at is None else {"at": at}},
+    }
+
+
+def household(false_wakes_ffw_refuses=3):
+    """Six real wake words every sensitivity accepts; six false wakes, of
+    which ``false_wakes_ffw_refuses`` only fewer false wakes refuses."""
+    return [tagged("wake_word", "AAA") for _ in range(6)] + [
+        tagged("not_wake_word", "-AA" if n < false_wakes_ffw_refuses else "AAA")
+        for n in range(6)
+    ]
+
+
+def test_a_sensitivity_that_gets_clearly_more_right_is_suggested():
+    (report,) = suggest_sensitivity(household(), ScriptedVerifier())
+    assert report["suggested"] == FEWER_FALSE_WAKES
+    assert report["current"] == BALANCED
+    assert report["steps"][FEWER_FALSE_WAKES] == {"right": 9, "false_wakes": 3, "missed": 0}
+    assert report["steps"][BALANCED] == {"right": 6, "false_wakes": 6, "missed": 0}
+    assert (report["tagged"], report["checked"], report["skipped"]) == (12, 12, 0)
+    assert (report["wake_words"], report["not_wake_words"]) == (6, 6)
+    assert report["phrase"] == "okay nabu"
+
+
+def test_one_more_right_or_too_few_of_a_kind_suggests_nothing():
+    assert suggest_sensitivity(household(1), ScriptedVerifier())[0]["suggested"] is None
+    # Only misses tagged: fewer misses would look free
+    misses = [tagged("wake_word", "--A") for _ in range(10)] + [
+        tagged("not_wake_word", "AAA") for _ in range(4)
+    ]
+    assert suggest_sensitivity(misses, ScriptedVerifier())[0]["suggested"] is None
+
+
+def test_the_sensitivity_in_use_wins_a_tie_then_the_nearer_one():
+    verifier = ScriptedVerifier()
+    verifier.set_wake_word_sensitivity("okay_nabu", FEWER_MISSES)
+    # Fewer false wakes and balanced both refuse the three false wakes
+    recordings = [tagged("wake_word", "AAA") for _ in range(6)] + [
+        tagged("not_wake_word", "--A" if n < 3 else "AAA") for n in range(6)
+    ]
+    (report,) = suggest_sensitivity(recordings, verifier)
+    assert report["current"] == FEWER_MISSES
+    assert report["suggested"] == BALANCED
+
+
+def test_a_wake_word_two_satellites_heard_counts_once_and_unjudged_ones_are_skipped():
+    recordings = household() + [
+        # Refused by the far satellite, accepted by the near one: accepted
+        tagged("wake_word", "---", utterance="u1"),
+        tagged("wake_word", "AAA", utterance="u1"),
+        # Never decoded, from an older version, untagged, another wake word
+        tagged("wake_word", False),
+        tagged("not_wake_word", None),
+        {**tagged(None, "AAA")},
+        {**tagged("wake_word", "AAA"), "wake_word_id": "hey_jarvis"},
+    ]
+    (report,) = suggest_sensitivity(recordings, ScriptedVerifier())
+    assert (report["tagged"], report["checked"], report["skipped"]) == (15, 13, 2)
+    assert report["steps"][BALANCED]["missed"] == 0
+
+
+async def test_the_page_asks_for_the_suggestion(tmp_path):
+    from voice.settings import Settings
+
+    wake_debug = await wake_debug_on(tmp_path)
+    verifier = ScriptedVerifier()
+    app = build_ui_app(
+        wake_debug, None, "1.0", settings=Settings(tmp_path / "settings.json", verifier)
+    )
+    async with TestServer(app) as server:
+        async with ClientSession() as session:
+            async with session.ws_connect(server.make_url("/ws")) as websocket:
+                await websocket.receive_json()
+                await websocket.send_json({"command": "wake_debug/suggest", "message_id": "1"})
+                assert await websocket.receive_json() == {"message_id": "1", "result": []}
+
+    async with TestServer(build_ui_app(wake_debug, None, "1.0")) as server:
+        async with ClientSession() as session:
+            async with session.ws_connect(server.make_url("/ws")) as websocket:
+                await websocket.receive_json()
+                await websocket.send_json({"command": "wake_debug/suggest", "message_id": "1"})
+                assert (await websocket.receive_json())["error_code"] == "invalid_args"

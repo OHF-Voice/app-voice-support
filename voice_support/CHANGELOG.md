@@ -1,5 +1,72 @@
 # Changelog
 
+## Unreleased
+
+- **Fewer false wakes on "Hey Mycroft".** The second opinion now also
+  refuses a Hey Mycroft the first check accepted when it is sure that was
+  not it, as it already does for Okay Nabu and Hey Jarvis. In the one
+  household that sent us Hey Mycroft recordings, the satellites heard "Hey
+  Mycroft" about 20 times a day when nobody said it. The app already
+  refused all but 3 of those 283; it now refuses those 3 as well, and still
+  answers 20 of the 21 times it was really said, against 21 before.
+- **Fewer missed "Okay Nabu" and "Hey Mycroft".** A satellite often hears
+  the wake word before it has been said to the end, and the app then
+  refused what it had been given. It now checks a refused Okay Nabu or Hey
+  Mycroft once more, 0.3 s later, and the satellite wakes if either check
+  accepts. The second opinion also overturns more of the refusals the first
+  check gets wrong when the wake word is said from across a room, and is
+  stricter with an Okay Nabu the first check accepted (refused above 1.6,
+  or above 1.3 when a near miss fits). Of 426 recordings people sent us of
+  an Okay Nabu that was really said, 354 are accepted instead of 320; of
+  355 that were not Okay Nabu, 24, as before. Of 1,200 recorded Hey Mycroft
+  said close by, 94.5% are accepted where 0.4.0 accepted 90.9%, and of
+  1,200 said across a room, 45.8% for 38.2%. In the household above, 33 of
+  its 36 recordings of a real Hey Mycroft are accepted, 24 in 0.4.0, and
+  still none of the false wakes: it answers 21 of the 22 times Hey Mycroft
+  was really said there. Hey Jarvis is checked as before.
+- That second check takes time, and Home Assistant waits 2 s for the app.
+  On a Home Assistant Green a refusal now takes 1.1 s, and 1.4 s at most,
+  where it took 0.6 s; a wake word accepted at once is as fast as it was
+  (0.8 s), and one the second check brings back takes 1.0 s. The app leaves
+  the second check out when the first took more than 0.8 s, which is one
+  refusal in five on a Green, and when another satellite that heard the
+  same wake word is waiting for its own verdict. Homes where several
+  satellites hear each wake word therefore get less of it: 334 of the 426
+  Okay Nabu recordings per satellite, not 354.
+- **Sensitivity from your tags** counts fewer recordings for Okay Nabu and
+  Hey Mycroft. A wake word accepted at the first check, which a stricter
+  sensitivity would have refused there, is left out: the second check was
+  never made, so nothing says what it would have found. That was 58 of
+  1,390 recordings replayed at every sensitivity; for the rest it agreed
+  with all 4,112 replays. A refusal recorded by an older version is left
+  out for the same reason.
+- **Each wake word** on the **Settings** page: pick one to give it a
+  **sensitivity of its own** (the others keep the app's), with the one its
+  tagged recordings suggest, and to edit its **confusables**: take out a
+  phrase it keeps being refused for ("hey jaws" for Hey Jarvis), or add one
+  it keeps being taken for. How its words are said is under **Advanced:
+  pronunciations**. The app rebuilds that wake word while the old one goes
+  on working, keeps the change across restarts and updates, and **Reset**
+  puts it back as it came. The image is about 14 MB larger for the tools
+  that rebuild a wake word. A debug export carries the changes beside
+  `wake.yaml`.
+- **Sensitivity from your tags** on the **Debug** page: once you have
+  tagged recordings, it shows how many each sensitivity would have got
+  right, and suggests another when it gets at least two more right than the
+  one in use, with a button to use it. It works the recordings out again
+  from the scores kept with them, so it is instant and exact: on 258 tagged
+  recordings replayed at every sensitivity, it agreed with all 774 replays.
+  Of the households in them, it suggests **Fewer false wakes** for one
+  (16 of 24 right instead of 12) and **Fewer misses** for another (31 of 43
+  instead of 26), and leaves three as they are.
+- When nobody speaks for 1.5 s after a wake word the app accepted, the app
+  now tells Home Assistant it is waiting for the command
+  (`stt-vad-waiting`), so that Home Assistant can ask for it with a short
+  sound. It is told at most once a run, never once the command has begun,
+  and not when something just sounded like speech. A Home Assistant that
+  does not ask yet ignores it, and the pause is waited out as before.
+  `--pause-seconds` changes the wait; 0 turns it off.
+
 ## 0.4.0
 
 - "Okay Nabu" is checked more closely. A wake word the first check refused

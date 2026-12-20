@@ -49,6 +49,7 @@ import { Player } from "./player.js";
 
 import "../confirm-dialog.js";
 import "./voice-recording-row.js";
+import "./voice-sensitivity-suggestion.js";
 
 registerMdiIcons({
   "delete-sweep-outline": mdiDeleteSweepOutline,
@@ -502,6 +503,7 @@ export class VoiceWakeDebug extends LitElement {
     const wakeWords = this._wakeWords(view);
     return html`
       ${this._settings(view, tagged)}
+      <voice-sensitivity-suggestion></voice-sensitivity-suggestion>
       ${
         view.recordings.length > 0
           ? html`${this._counts(wakeWords)} ${this._filterBar(view)}`

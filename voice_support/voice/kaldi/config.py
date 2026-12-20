@@ -302,8 +302,97 @@ def tokenize_phrase(text: str) -> list[tuple[str, str | None]]:
     return tokens
 
 
-def load_config(path: str | Path) -> ServiceConfig:
-    """Load and fully validate a config file."""
+def normalize_text(text: str) -> str:
+    """A confusable or pronunciation as edits compare it: case and spacing
+    left out."""
+    return " ".join(str(text).split()).casefold()
+
+
+@dataclass(frozen=True)
+class ListEdit:
+    """What a person changed of a list the config gives: entries taken out
+    (matched by ``normalize_text``) and entries added after the rest."""
+
+    added: tuple[str, ...] = ()
+    removed: tuple[str, ...] = ()
+
+    @staticmethod
+    def from_dict(data: Any, where: str) -> "ListEdit":
+        if not isinstance(data, dict) or set(data) - {"added", "removed"}:
+            raise ConfigError(f"{where}: expected {{added, removed}}")
+        lists = []
+        for key in ("added", "removed"):
+            raw = data.get(key) or []
+            if not isinstance(raw, list) or not all(isinstance(x, str) for x in raw):
+                raise ConfigError(f"{where}: `{key}` must be a list of strings")
+            lists.append(tuple(" ".join(x.split()) for x in raw if x.split()))
+        return ListEdit(*lists)
+
+    def to_dict(self) -> dict[str, list[str]]:
+        return {"added": list(self.added), "removed": list(self.removed)}
+
+    def apply(self, base: list[str]) -> list[str]:
+        removed = {normalize_text(x) for x in self.removed}
+        out = [x for x in base if normalize_text(x) not in removed]
+        known = {normalize_text(x) for x in out}
+        for x in self.added:
+            if normalize_text(x) not in known:
+                out.append(x)
+                known.add(normalize_text(x))
+        return out
+
+    @property
+    def empty(self) -> bool:
+        return not (self.added or self.removed)
+
+
+@dataclass(frozen=True)
+class WakeWordEdit:
+    """A person's changes to one wake word, from the app's page: confusables
+    added or taken out, and pronunciations added to or taken from a word."""
+
+    confusables: ListEdit = field(default_factory=ListEdit)
+    pronunciations: dict[str, ListEdit] = field(default_factory=dict)
+
+    @staticmethod
+    def from_dict(data: Any, wake_id: str) -> "WakeWordEdit":
+        if not isinstance(data, dict) or set(data) - {"confusables", "pronunciations"}:
+            raise ConfigError(f"Edit of {wake_id!r}: expected {{confusables, pronunciations}}")
+        raw_prons = data.get("pronunciations") or {}
+        if not isinstance(raw_prons, dict):
+            raise ConfigError(f"Edit of {wake_id!r}: `pronunciations` must be a mapping")
+        prons = {
+            str(word).strip().lower(): ListEdit.from_dict(edit, f"Edit of {wake_id!r}, {word!r}")
+            for word, edit in raw_prons.items()
+        }
+        return WakeWordEdit(
+            confusables=ListEdit.from_dict(data.get("confusables") or {}, f"Edit of {wake_id!r}"),
+            pronunciations={w: e for w, e in prons.items() if not e.empty},
+        )
+
+    def to_dict(self) -> dict[str, Any]:
+        out: dict[str, Any] = {}
+        if not self.confusables.empty:
+            out["confusables"] = self.confusables.to_dict()
+        if self.pronunciations:
+            out["pronunciations"] = {w: e.to_dict() for w, e in sorted(self.pronunciations.items())}
+        return out
+
+    @property
+    def empty(self) -> bool:
+        return self.confusables.empty and not self.pronunciations
+
+
+def load_config(
+    path: str | Path,
+    edits: dict[str, WakeWordEdit] | None = None,
+    edit_errors: dict[str, str] | None = None,
+) -> ServiceConfig:
+    """Load and fully validate a config file, with a person's ``edits`` to
+    its wake words applied. An edit that makes a wake word invalid is an
+    error, as the same change to the file would be -- unless
+    ``edit_errors`` is given, which then gets why, and the wake word is
+    loaded without the edit."""
     path = Path(path).absolute()
     try:
         raw = yaml.safe_load(path.read_text(encoding="utf-8"))
@@ -344,9 +433,20 @@ def load_config(path: str | Path) -> ServiceConfig:
     by_name: dict[str, WakeWordConfig] = {}
     try:
         for wake_id, raw_wake in raw_wake_words.items():
-            wake_word = _load_wake_word(
-                str(wake_id), raw_wake or {}, models, defaults, lexicons
-            )
+            edit = (edits or {}).get(str(wake_id))
+            try:
+                wake_word = _load_wake_word(
+                    str(wake_id), raw_wake or {}, models, defaults, lexicons, edit
+                )
+            except ConfigError as err:
+                if edit is None or edit_errors is None:
+                    raise
+                # An edit saved by an older version, say, that this one's
+                # config no longer allows: the wake word as the file has it.
+                edit_errors[str(wake_id)] = str(err)
+                wake_word = _load_wake_word(
+                    str(wake_id), raw_wake or {}, models, defaults, lexicons
+                )
             wake_words[wake_word.id] = wake_word
             for name in wake_word.names:
                 existing = by_name.get(name)
@@ -412,6 +512,7 @@ def _load_wake_word(
     models: dict[str, ModelConfig],
     defaults: Thresholds,
     lexicons: dict[str, ModelLexicon],
+    edit: WakeWordEdit | None = None,
 ) -> WakeWordConfig:
     if not isinstance(raw, dict):
         raise ConfigError(f"Wake word {wake_id!r} must be a mapping")
@@ -464,6 +565,23 @@ def _load_wake_word(
                 raise ConfigError(f"Wake word {wake_id!r}: {err}") from err
         overrides[word] = tuple(validated)
 
+    # A person's pronunciations, added to or taken from what the file or
+    # the lexicon gives the word.
+    for word, prons_edit in (edit.pronunciations if edit else {}).items():
+        base = list(overrides.get(word) or lexicon.pronunciations(word))
+        added = []
+        for pron in prons_edit.added:
+            try:
+                added.append(" ".join(lexicon.validate_pronunciation(word, pron)))
+            except LexiconError as err:
+                raise ConfigError(f"Wake word {wake_id!r}: {err}") from err
+        result = ListEdit(tuple(added), prons_edit.removed).apply(base)
+        if not result:
+            raise ConfigError(
+                f"Wake word {wake_id!r}: {word!r} needs at least one pronunciation"
+            )
+        overrides[word] = tuple(result)
+
     used: dict[str, tuple[str, ...]] = {}
 
     def resolve_phrase(text: str, kind: str) -> Phrase:
@@ -513,7 +631,10 @@ def _load_wake_word(
         raw_confusables = [raw_confusables]
     if not isinstance(raw_confusables, list):
         raise ConfigError(f"Wake word {wake_id!r}: `confusables` must be a list")
-    confusables = tuple(resolve_phrase(str(p), "confusable") for p in raw_confusables)
+    raw_confusables = [str(p) for p in raw_confusables]
+    if edit is not None:
+        raw_confusables = edit.confusables.apply(raw_confusables)
+    confusables = tuple(resolve_phrase(p, "confusable") for p in raw_confusables)
 
     accepted_sequences = {p.words for p in phrases}
     overlap = [c.text for c in confusables if c.words in accepted_sequences]
@@ -525,7 +646,9 @@ def _load_wake_word(
 
     unused = set(overrides) - set(used)
     if unused:
-        _LOGGER.warning(
+        # A slip in the file; with an edit, the word of a confusable that
+        # was taken out.
+        (_LOGGER.debug if edit else _LOGGER.warning)(
             "Wake word %s: pronunciations for %s are not used by any phrase",
             wake_id,
             ", ".join(sorted(unused)),

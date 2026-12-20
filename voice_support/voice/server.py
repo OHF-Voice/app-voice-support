@@ -35,6 +35,7 @@ from .protocol import (
     RunStart,
     SttVadEnd,
     SttVadStart,
+    SttVadWaiting,
     WakeWordEnd,
     WakeWordRejected,
     bytes_to_ms,
@@ -62,6 +63,7 @@ NAME: web.AppKey[str] = web.AppKey("name", str)
 VERSION: web.AppKey[str] = web.AppKey("version", str)
 ARBITER: web.AppKey[Arbiter] = web.AppKey("arbiter", Arbiter)
 WAKE_DEBUG: web.AppKey[WakeDebug] = web.AppKey("wake_debug", WakeDebug)
+PAUSE_SECONDS: web.AppKey[float] = web.AppKey("pause_seconds", float)
 
 
 def build_app(
@@ -70,11 +72,14 @@ def build_app(
     version: str,
     arbiter: Arbiter | None = None,
     wake_debug: WakeDebug | None = None,
+    pause_seconds: float | None = None,
 ) -> web.Application:
     """The aiohttp application, with ``verifier`` answering on it. Every
     run shares one ``arbiter``: several satellites hearing one wake word are
     runs that know nothing of each other. With ``wake_debug``, its debug
-    mode keeps the wake words verified while it is on."""
+    mode keeps the wake words verified while it is on. With
+    ``pause_seconds``, Home Assistant is told when nobody has spoken that
+    long after an accepted wake word, so that it can ask for the command."""
     app = web.Application()
     app[VERIFIER] = verifier
     app[NAME] = name
@@ -82,6 +87,8 @@ def build_app(
     app[ARBITER] = arbiter if arbiter is not None else Arbiter()
     if wake_debug is not None:
         app[WAKE_DEBUG] = wake_debug
+    if pause_seconds is not None:
+        app[PAUSE_SECONDS] = pause_seconds
     app.add_routes(
         [
             web.get("/info", _info),
@@ -211,6 +218,7 @@ async def _run(request: web.Request) -> web.WebSocketResponse:
         websocket,
         request.app[ARBITER],
         request.app.get(WAKE_DEBUG),
+        request.app.get(PAUSE_SECONDS),
     )
     reader = asyncio.create_task(run.drain(), name="voice-run-read")
     analysis = asyncio.create_task(run.analyse(), name="voice-run-analyse")
@@ -237,11 +245,15 @@ class _Run:
         websocket: web.WebSocketResponse,
         arbiter: Arbiter | None = None,
         wake_debug: WakeDebug | None = None,
+        pause_seconds: float | None = None,
     ) -> None:
         self.verifier = verifier
         self.websocket = websocket
         self.arbiter = arbiter if arbiter is not None else Arbiter()
         self.wake_debug = wake_debug
+        self.pause_seconds = pause_seconds
+        """How long after an accepted wake word nobody may speak before Home
+        Assistant is told the app is waiting; None never tells it."""
         self.recording: Recording | None = None
         """What debug mode keeps of this run's wake word, when it is on."""
         self.audio = _Audio()
@@ -571,6 +583,10 @@ class _Run:
         wake = self.audio.data(max(0, split - ms_to_bytes(WAKE_SECONDS * 1000)), split)
         command = self.audio.data(split, split + head)
         silence_seconds = start.silence_seconds
+        # Only after a wake word this app accepted: a button press or a
+        # follow-up question has nothing to answer, and a satellite that
+        # sends no wake word audio played its own sound before streaming.
+        pause_seconds = self.pause_seconds if _has_wake_word(start) else None
 
         def endpointer_for() -> tuple[Endpointer, float, float]:
             # The wake word and the command are not always at the same level
@@ -580,7 +596,7 @@ class _Run:
             wake_gain = vad_gain(wake)
             command_gain = vad_gain(command)
             endpointer = Endpointer(
-                for_silence_seconds(silence_seconds),
+                for_silence_seconds(silence_seconds, pause_seconds),
                 gain=max(wake_gain, command_gain),
                 warm=wake,
             )
@@ -631,6 +647,18 @@ class _Run:
                     SttVadEnd(split_ms + round(endpointer.ended_at * 1000))
                 )
                 return
+            if endpointer.pause_due():
+                endpointer.prompted()
+                assert endpointer.prompted_at is not None
+                await self.send(
+                    SttVadWaiting(split_ms + round(endpointer.prompted_at * 1000))
+                )
+                _LOGGER.info(
+                    "%s: nothing said %.2fs after the wake word; told Home Assistant"
+                    " the app is waiting",
+                    timing.satellite_id.get(),
+                    endpointer.prompted_at,
+                )
 
         if self.audio.overflowed:
             # The ceiling is the app's: Home Assistant is told where the

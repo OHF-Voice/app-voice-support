@@ -4,7 +4,7 @@
  * which wake words a filter keeps, the counts above the list, and the marks
  * drawn on a recording's waveform. No DOM: tested on its own.
  */
-import type { Recording } from "../api/types.js";
+import type { Recording, SettingsState } from "../api/types.js";
 
 /** A person's tag held against the verifier's verdict. */
 export type Judgment =
@@ -275,4 +275,24 @@ export function waveformMarks(recording: Recording): {
     aligned = { start: toWav(windowStart + wakeStart * 1000), end: toWav(kaldiEnd) };
   }
   return { marks, aligned };
+}
+
+/** What the Debug page's sensitivity suggestion depends on: the tags, and
+ * every sensitivity. Asked for again whenever this changes. */
+export function suggestionKey(
+  recordings: readonly Recording[] | undefined,
+  settings: SettingsState | null
+): string {
+  const tags = (recordings ?? [])
+    .filter((r) => r.tag !== null)
+    .map((r) => `${r.id}:${r.tag}`)
+    .sort()
+    .join(",");
+  const sensitivities = settings
+    ? [
+        settings.sensitivity,
+        ...settings.wake_words.map((w) => `${w.id}=${w.sensitivity}`),
+      ]
+    : [];
+  return `${tags}|${sensitivities.join(",")}`;
 }

@@ -71,7 +71,7 @@ Parakeet scored 0.06-0.22. With it, on the office-multicap corpus, 91% of
 those wake words were verified, the child's 88%. The threshold can differ by
 refusal (`WakeWordCtc.thresholds`): a `prefix` refusal is Kaldi's commonest
 mistake on a wake word said from across a room, so Okay Nabu overturns one
-up to 1.3 and Hey Mycroft up to 1.5, where their other refusals are
+up to 1.3 and Hey Mycroft up to 1.4, where their other refusals are
 overturned up to 1.1 and 1.2 (1.0 for Hey Mycroft's `confusable`).
 
 An Okay Nabu that Kaldi accepts is put to Parakeet as well, which refuses it
@@ -79,10 +79,14 @@ An Okay Nabu that Kaldi accepts is put to Parakeet as well, which refuses it
 found a confusable that explains it at least 0.03 per frame better than the
 wake phrase, short of the 0.1 that refuses it (`voice/ctc_wake.py`). Most
 real wake words are clear of that margin; most near misses Kaldi accepts are
-not. A Hey Mycroft that Kaldi accepts is refused above 1.8, and a Hey Jarvis
-above 2.0: one household's 3 Hey Jarvis false wakes scored 2.13-2.71, its
-real wake words Kaldi accepted 1.38 at most. There is no Hey Jarvis corpus
-to check that against yet, and its settings are as they were in 0.4.0.
+not. A Hey Jarvis that Kaldi accepts is refused above 2.0 only: that
+household's 3 false wakes scored 2.13-2.71, its real wake words Kaldi
+accepted 1.38 at most. There is no Hey Jarvis corpus to check that against
+yet, and its settings are as they were in 0.4.0. A Hey Mycroft that Kaldi
+accepts is refused above 1.75: in the one household that sent us Hey
+Mycroft, its detector fired about 20 times a day when nobody said it. Kaldi
+accepted 4 of those, which Parakeet scored 1.80-2.26, against 1.63 at most
+for all but one (3.28) of the real wake words Kaldi accepted.
 
 A refusal of Okay Nabu or Hey Mycroft, Kaldi's or the veto's, is looked at
 again on the window 0.3 s later (`WakeWordCtc.second_look`, "The retry"
@@ -133,27 +137,39 @@ second look brought back in the timing runs, the Green kept 69 of 74. A
 refusal another satellite is waiting on is looked at again only as 0.4.0
 did, when the phrase ran into the window's edge ("The retry" below). Each
 satellite of several then verifies 334 of the 426 reported Okay Nabu and 18
-of the 355 false wakes, and for Hey Mycroft 90.8% close, 42.3% across a
-room, 34 of 36 reported, 53 not-it phrases and 1 reported false wake: the
-thresholds and vetoes without the second look, still at or past 0.4.0 but
-for the Okay Nabu room wake words (800 against 802). Of 87 Okay Nabu recordings that arrived after all of this was
-set (19 wake words, 68 not), 0.4.0 accepts 15 and 2 and this 17 and 3.
+of the 355 false wakes, and for Hey Mycroft 89.6% close, 40.8% across a
+room, 31 of 36 reported, 48 not-it phrases and no reported false wake: the
+thresholds and vetoes without the second look. For Okay Nabu that is at or
+past 0.4.0 but for the room wake words (800 against 802); for Hey Mycroft
+it is past the veto alone (the table's second row), and 1.3 points short of
+0.4.0's close wake words, which is what the veto costs. Of 87 Okay Nabu
+recordings that arrived after all of this was set (19 wake words, 68 not),
+0.4.0 accepts 15 and 2 and this 16 to 18, from one run to the next (Kaldi
+dithers its features), and 3.
 
 | Hey Mycroft, balanced, detector at 0.95 | Close | Across a room | Then a command | Reported wake words | Not it | Reported false wakes | Speech, 116 h |
 | --------------------------------------- | ----- | ------------- | -------------- | ------------------- | ------ | -------------------- | ------------- |
 | 0.4.0                                   | 90.9% | 38.2%         | 90.5%          | 24 of 36            | 66     | 4 of 292             | 74            |
-| the second look                         | 94.4% | 42.3%         | 94.5%          | 26                  | 78     | 5                    | 105           |
-| `prefix` at 1.5, `confusable` at 1.0    | 96.2% | 48.2%         | 96.5%          | 35                  | 87     | 6                    | 150           |
-| and a veto above 1.8                    | 95.3% | 47.3%         | 95.7%          | 34                  | 62     | 2                    | 63            |
+| a veto above 1.75                       | 87.3% | 36.4%         | 87.0%          | 23                  | 41     | 0                    | 9             |
+| and the second look                     | 93.3% | 41.5%         | 93.3%          | 25                  | 51     | 0                    | 15            |
+| `prefix` at 1.4, `confusable` at 1.0    | 94.5% | 45.8%         | 94.7%          | 33                  | 56     | 0                    | 38            |
+| `prefix` at 1.5 instead                 | 95.0% | 47.3%         | 95.3%          | 34                  | 60     | 1                    | 60            |
+
+The fourth row is what the app does. The veto was set on one household's
+recordings, where it cost one wake word of 21; on these it costs 3.6 points
+of the close wake words, and the second look brings back twice that.
+`prefix` stops at 1.4 because 1.5 lets one of that household's false wakes
+back in, and half as many again of the windows of overheard speech, for 1.5
+points across a room.
 
 Percent of every wake word said (1,200 close, 1,200 across a room, 600 with
 a command straight after), heard by the detector or not; "not it" is of 2,430
 recorded phrases that are not the wake word, and the speech is the same
 116 h with the detector at a 0.10 cutoff. The detector's own cutoff is the
 other half of this, and it is set on the satellite, not here: at 0.87
-instead of 0.95, with the last row's settings, 95.9%, 50.8% and 96.3%, the
-same 34 of 36, 66 phrases that are not it, 2 reported false wakes, and none
-accepted in the 116 h at that cutoff against one. For Okay Nabu a lower
+instead of 0.95, with the fourth row's settings, 95.5%, 48.7% and 96.0%, the
+same 33 of 36, 57 phrases that are not it, no reported false wakes, and none
+accepted in the 116 h at either cutoff. For Okay Nabu a lower
 cutoff buys more and costs more: at 0.69 instead of 0.85 the room wake words
 verified go from 810 to 984 of the 1,632, the near misses from 14 to 28 of
 the 1,200, and nothing in the 116 h is accepted at either.
@@ -169,9 +185,9 @@ at 1.3 it refuses 3 more of the 426 reported wake words and 6 of the 20
 reported false wakes left to it, and the second look brings back more than
 it costs. The veto of any acceptance (above 1.6) stays where it is at every
 step. Hey Mycroft's thresholds move by the same 0.2, up to its ceiling of
-1.5, measured on the audio above: fewer false wakes 93.8% close and 1 of
-the 292 reported false wakes, fewer misses 96.2% and 2. Hey Jarvis's move by
-0.2, untested.
+1.5, measured on the audio above: fewer false wakes 93.4% close and none
+of the 292 reported false wakes, fewer misses 95.8% and 1. Its veto does
+not move. Hey Jarvis's move by 0.2, untested.
 
 ## Which satellite answers
 
@@ -306,6 +322,61 @@ its own also cannot be shadowed by an installed or editable copy of the
 original, which is a failure that looks like a wrong answer rather than an
 import error. `voice/kaldi/__init__.py` says what was changed.
 
+### Editing a wake word
+
+The Settings page edits a wake word's confusables and, under Advanced, the
+pronunciations of its words (`voice/wake_editor.py`). The server also takes
+edits to the words of Parakeet's second opinion on it, its spellings and its
+rivals, but the page doesn't show them: an added spelling only moves where
+the command starts, and rivals that differ from the confusables changed no
+verdicts on the recordings we have. An edit is kept as what was added
+to and taken from the shipped lists (`wake.yaml`'s, and `WAKE_WORDS` in
+`voice/ctc_wake.py`), in `<data>/wake_words.json`, so a release that
+changes the shipped lists still applies it (`wake_edits.WakeEdit`). Its
+graphs are built under `<data>/wake-train/<signature>`, and found there
+again on the next start.
+
+Saving builds the wake word's four graphs and starts a decoder on all twelve
+while the old one goes on verifying, swaps them, and stops the old one once
+its decodes are done (`KaldiVerifier.apply_edit`): about 2 s on a desktop
+PC, not yet timed on a Home Assistant Green. An edit that leaves Kaldi's
+graphs as they are -- spellings and rivals alone, sent without the page --
+skips all that; either
+way Parakeet's graphs for the wake word are rebuilt, about 10 ms on a
+desktop PC. A saved edit that no longer loads, after an update, leaves that
+wake word as shipped and the page shows why.
+
+The second opinion scores the first shipped spelling, which cannot be taken
+out (`edited_spellings`, and the editor refuses it): `threshold` and `veto`
+were set for it, and the next one left could be "okay now". Every spelling
+places the end of the wake word; one that is also a rival is no rival. A
+spelling may be only the start of the wake word ("okay now" of "okay
+na|bu"); voice-incubator marked those so as to end the phrase no earlier
+than Kaldi did, which placement here never does anyway (`KALDI_LEAD`), so
+the mark is gone. The
+page keeps the rivals in step with the confusables: one added there is
+added as a rival too, unless it is a spelling or written in `/ipa/`, and
+one taken out is taken out of the rivals. A shipped confusable put back
+puts back its rival only if it had one, since Okay Nabu's rivals leave out
+25 of its confusables on purpose. A debug export carries
+`wake_words.json` beside `wake.yaml`.
+
+Each wake word can also have a sensitivity of its own (`settings.json`'s
+`wake_words`, `Verifier.sensitivity_for`), which a recording reports as the
+one it was checked at. The page sets it beside the confusables, with the
+one its tagged recordings suggest (`wake_debug/suggest`, shared with the
+Debug page's card through `util/sensitivity-suggestions.ts`).
+
+For this the image keeps what building graphs runs
+(`SpeechTools.graph_tools`): thirteen Kaldi programs, three of OpenFST's,
+`mkgraph.sh`, Kaldi's `make_lexicon_fst.py` and the model's tree. Most of
+the libraries they link the decoder already did, so the image grew by
+about 14 MB (458 to 471 MB, standalone). Kaldi's `prepare_lang.sh` is not among them: it needs Perl with
+modules Debian's `perl-base` lacks, another ~50 MB. `voice/kaldi/lang.py`
+does its part in Python instead, and `tests/test_lang.py` checks its output
+against the script's, file for file; the image's twelve graphs are
+byte-identical either way.
+
 ### The retry
 
 A detector that fires before the speaker has finished leaves the last phoneme
@@ -326,10 +397,11 @@ overturned the first window's refusal and was never asked about it. Okay
 Nabu and Hey Mycroft do it the other way round (`WakeWordCtc.second_look`).
 Kaldi and Parakeet judge the window that ends at the detection; if they
 refuse it, for whatever reason, both judge the window 0.3 s later, and
-either acceptance wakes. Against the pinned slide, Hey Mycroft's close wake
-words went from 90.9% to 94.4% and those across a room from 38.2% to 42.3%,
-where sliding always gave 94.1% and 41.2%; Okay Nabu's reported wake words
-from 75.1% to 78.9%, where sliding always gave 78.2%.
+either acceptance wakes. Against the pinned slide, with 0.4.0's thresholds,
+Hey Mycroft's close wake words went from 90.9% to 94.4% and those across a
+room from 38.2% to 42.3%, where sliding always gave 94.1% and 41.2%; Okay
+Nabu's reported wake words from 75.1% to 78.9%, where sliding always gave
+78.2%.
 
 Home Assistant accepts a detection it has no verdict for after 2 s, so a
 refusal that comes late is a false wake, and the second look is fitted to
@@ -350,6 +422,12 @@ that on a Home Assistant Green ("How long it takes" below):
   it at the same decoder, and it already has the least time.
 - **Neither holds for a phrase against the window's edge**, the one case
   the slide always decoded again: it takes no longer than it did.
+- **The verdict keeps both looks.** Its detail is the look it reports, the
+  later one when that accepted or found a phrase to place, with the other
+  in brief beside it (`detail.first_look`, `detail.second_look`: Kaldi's
+  verdict and Parakeet's score), so that the Debug page can work the
+  verdict out again at another sensitivity ("A sensitivity from the tags"
+  below).
 
 ### How long it takes
 
@@ -455,6 +533,35 @@ word, and hand the lot to whoever is tuning the verifier. It is
   tagged as not is a _false wake_. A run another satellite answered before
   it was decoded, or one accepted because verifying failed, has no verdict
   to hold a tag against.
+- **A sensitivity from the tags.** `wake_debug/suggest` judges every tagged
+  recording again at each sensitivity, from what its verdict kept: Kaldi's
+  result, and the score and rival margin behind a second opinion or a veto
+  (`Verifier.judged_at`, by `ctc_wake`'s own limits, so the two cannot drift
+  apart). Nothing is decoded again, so it is instant, and exact for a
+  recording kept by this version: on the 258 clips of the wake audio suite,
+  replayed at each sensitivity, it agreed with all 774 verdicts. A recording
+  whose verdict kept too little (from before the veto, or before
+  `confusable` refusals were scored; never decoded) is counted as skipped.
+  Okay Nabu and Hey Mycroft wake on either of two looks ("The retry"
+  above), and a verdict that took both kept both, so it is judged again
+  from both. One accepted at the first look kept only that: at a
+  sensitivity that would have refused it there, nothing says what the later
+  window held, and the recording is skipped; so is a refusal from before
+  the second look. On 1,390 recordings replayed at each sensitivity, that
+  was 58 (49 Okay Nabu, 9 Hey Mycroft, all for fewer false wakes), and the
+  other 4,112 verdicts agreed. Guessing instead that the later window would
+  have refused them too would have been wrong for 18 of the 58: it brought
+  back 17 of their 48 wake words and 1 of their 10 false wakes. Leaving
+  them out flatters fewer false wakes, since most of them are wake words it
+  would have missed: over all 868 Okay Nabu recordings it gets 22 fewer
+  right than balanced, and over the 819 counted, 5 fewer.
+  A wake word several satellites heard counts once, accepted if any would
+  have been. The page suggests the sensitivity with the most right when it
+  beats the one in use by at least 2 (`SUGGEST_MIN_GAIN`), with at least 5
+  of each tag (`SUGGEST_MIN_EACH`), so that a household that tagged only its
+  misses is not sent to fewer misses for free. Edits to a wake word's
+  confusables or pronunciations change what Kaldi would say, which the kept
+  verdicts do not know.
 - **The archive.** `GET /api/wake_debug/archive.zip`, or `?tagged=1` for the
   tagged ones, is a zip streamed as it is written, with no copy on disk:
   `audio/<id>.wav`, `metadata.json` (the app's version, verifier settings and

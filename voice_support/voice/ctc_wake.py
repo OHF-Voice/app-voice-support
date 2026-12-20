@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -40,6 +41,7 @@ import numpy as np
 from .ctc.model import CtcModel
 from .ctc.runtime import release_memory
 from .ctc.wake import LEAD, WakeConfig, WakeVerifier
+from .kaldi import ListEdit
 from .priority import PriorityLock
 from .timing import timed_lock
 from .verify import BALANCED, FEWER_FALSE_WAKES, FEWER_MISSES
@@ -56,12 +58,14 @@ class WakeWordCtc:
     spellings: tuple[str, ...]
     """How Parakeet writes it, for finding where it ends. Placement only --
     Kaldi has decided it was the wake word -- so these are the readings it
-    prefers, not confusables. It has no word "nabu"."""
+    prefers, not confusables. It has no word "nabu". The first is also the
+    phrase the second opinion scores, which a person cannot take out
+    (``edited_spellings``): ``threshold`` and ``veto`` were set for it.
 
-    partial: tuple[str, ...] = ()
-    """Spellings that may be only the start of the wake word's last word
-    ("okay now" of "okay na|bu"): there the end is the later of where they
-    end and where Kaldi ended the phrase."""
+    A spelling may be only the start of the wake word ("okay now" of "okay
+    na|bu"). voice-incubator marked those, to end the phrase no earlier than
+    Kaldi did; here placement never ends it before Kaldi's end anyway
+    (``KALDI_LEAD``), so there is nothing to mark."""
 
     threshold: float | None = None
     """The second opinion's (``wake_ratio``) at the balanced sensitivity;
@@ -118,10 +122,36 @@ are uneven: balanced's sits above real wake words that reach 1.6, and moving
 fewer misses' up with it lets through false wakes scored 1.78 and 1.80."""
 
 
+def _overturn_limit(
+    wake: WakeWordCtc, sensitivity: str, rejected_by: str | None = None
+) -> float | None:
+    """The score at or below which the second opinion overturns Kaldi's
+    ``rejected_by`` refusal."""
+    if wake.threshold is None:
+        return None
+    limit = (
+        wake.thresholds.get(rejected_by or "", wake.threshold)
+        + SENSITIVITY_SHIFTS[sensitivity][0]
+    )
+    return limit if wake.ceiling is None else min(limit, wake.ceiling)
+
+
+def _veto_limit(wake: WakeWordCtc, margin: Any, sensitivity: str) -> float | None:
+    """The score above which an acceptance with Kaldi's confusable
+    ``margin`` is refused; None when it cannot be."""
+    limits = [] if wake.veto_any is None else [wake.veto_any]
+    if (
+        wake.veto is not None
+        and isinstance(margin, (int, float))
+        and margin >= VETO_MARGIN
+    ):
+        limits.append(wake.veto + SENSITIVITY_SHIFTS[sensitivity][1])
+    return min(limits) if limits else None
+
+
 WAKE_WORDS: dict[str, WakeWordCtc] = {
     "okay_nabu": WakeWordCtc(
         spellings=("okay nabu", "okay naboo", "ok nabu", "ok naboo", "okay now"),
-        partial=("okay now",),
         # 1.3 in voice-incubator, 1.2 here until `confusable` refusals were
         # overturned too and the veto came. Against 1,868 real wake words
         # (Voice PE NS and AEC taps, people and Wake Word Collective and TTS
@@ -221,49 +251,66 @@ WAKE_WORDS: dict[str, WakeWordCtc] = {
         overrides=OVERRIDABLE | {"confusable"},
         veto_any=2.0,
     ),
-    # Measured on 3,036 recorded "hey mycroft" (1,200 close, 1,200 across a
-    # room, 600 with a command straight after, 36 on a Voice PE), 2,430
-    # recorded phrases that are not it plus 292 on a Voice PE, 328 recordings
-    # reported from three satellites (36 wake words, 292 not), and the 116 h
-    # of speech described for "okay nabu" with the detector let fire at a
-    # 0.10 cutoff. Percent of all wake words, heard by the detector or not,
-    # at its 0.95 cutoff:
+    # The threshold is voice-incubator's. The veto is from one household's
+    # 327 tagged recordings (35 wake words, 292 not; 21 and 283 once the
+    # copies other satellites heard are counted once), the only Hey Mycroft
+    # measured here then. Its detector fired on Hey Mycroft about 20 times a
+    # day when nobody said it; Kaldi refused all but 4 of those, which
+    # Parakeet scored 1.80-2.26, against 1.63 at most for the real wake words
+    # Kaldi accepted but one (3.28). Above 1.75 refuses all 4 and that one: 21
+    # of 21 spoken wake words served and 3 of 283 false wakes before, 20 and 0
+    # with it, at every sensitivity. Above 2.0, as for the others, refused
+    # only one of the 3 for the same cost.
+    #
+    # The rest is measured on 3,036 recorded "hey mycroft" (1,200 close, 1,200
+    # across a room, 600 with a command straight after, 36 on a Voice PE),
+    # 2,430 recorded phrases that are not it plus 292 on a Voice PE, that
+    # household's recordings (36 wake words by then, 292 not, each satellite's
+    # copy counted), and the 116 h of speech described for "okay nabu" with
+    # the detector let fire at a 0.10 cutoff. Percent of all wake words, heard
+    # by the detector or not, at its 0.95 cutoff; the second look's score is
+    # read from placement's encoding, as ``wake_kaldi.py`` does:
     #
     #                          close  room   then a   reported  not it  reported  116 h
     #                                        command                    not wake  at 0.10
     #   0.4.0 (1.2, no veto)   90.9   38.2   90.5     24 of 36  66      4         74
-    #   + second look          94.4   42.3   94.5     26        78      5        105
-    #   + prefix at 1.5        95.6   47.7   96.0     35        86      6        150
-    #   + confusable at 1.0    96.2   48.2   96.5     35        87      6        150
-    #   + veto_any 1.8         95.3   47.3   95.7     34        62      2         63
+    #   + veto_any 1.75        87.3   36.4   87.0     23        41      0          9
+    #   + second look          93.3   41.5   93.3     25        51      0         15
+    #   + prefix at 1.4        93.9   45.3   94.2     33        55      0         38
+    #   + confusable at 1.0    94.5   45.8   94.7     33        56      0         38
+    #   prefix at 1.5 instead  95.0   47.3   95.3     34        60      1         60
     #
-    # So the looser overturns are paid for by the veto, which "hey mycroft"
-    # did not have: it takes back 87 of the 150 windows of overheard speech
-    # for a point of the close wake words. Kaldi's thresholds
-    # (wake.yaml) were searched too, and moving them bought nothing more.
-    # On either random half of the clips: 94.4 / 48.5 / 94.8 and 96.3 /
-    # 46.0 / 96.6 against 90.0 / 38.9 / 88.1 and 91.9 / 37.4 / 93.1. With
-    # `prefix` at 1.7 for fewer misses, 8 reported false wakes are accepted
-    # where 1.5 accepts 2, for the same reported wake words: the ceiling.
+    # So on these recordings the veto cost 3.6 points of the close wake words
+    # that the household's 21 did not show, and the second look brings back
+    # twice that. `prefix` stops at 1.4: 1.5 lets one of the household's false
+    # wakes back in and half as many again of the windows of overheard speech,
+    # for 1.5 points across a room. Kaldi's thresholds (wake.yaml) were
+    # searched too, and moving them bought nothing more. On either random
+    # half of the clips: 95.3 / 44.7 / 95.5 and 93.7 / 46.9 / 93.9 against
+    # 88.2 / 34.8 / 89.0 and 86.5 / 37.9 / 85.2 with the veto alone. Fewer
+    # false wakes: 93.4 / 39.3 and 25 of 36, against 85.4 / 30.8 and 20.
+    # Fewer misses stops at the ceiling, `prefix` at 1.5: 95.8 / 50.0, 34 of
+    # 36 and 1 reported false wake, against 89.0 / 42.2, 31 and none; at 1.6,
+    # 3 reported false wakes and 103 windows of overheard speech for 69.
     # As for "okay nabu", a Green looks again at about four refusals in
     # five, and while another satellite waits only at a phrase against the
-    # window's edge: 90.8 / 42.3 / 90.7, 34, 53, 1 and 43 then.
+    # window's edge: 89.6 / 40.8 / 89.3, 31, 48, 0 and 21 then.
     #
     # The detector's cutoff is the other half of this. At 0.87 instead of
-    # 0.95, with the settings below: 95.9 / 50.8 / 96.3, the same 34 of 36,
-    # 66 not-it phrases, 2 reported false wakes, and none in the 116 h
-    # against one.
+    # 0.95, with the settings below: 95.5 / 48.7 / 96.0, the same 33 of 36,
+    # 57 not-it phrases and one more on a Voice PE, no reported false wakes,
+    # and none in the 116 h.
     "hey_mycroft": WakeWordCtc(
         spellings=(
             "hey mycroft", "hey my craft", "hey microsoft", "hi mycroft",
             "hey my croft",
         ),
         threshold=1.2,
-        thresholds={"prefix": 1.5, "confusable": 1.0},
+        thresholds={"prefix": 1.4, "confusable": 1.0},
         ceiling=1.5,
         overrides=OVERRIDABLE | {"confusable"},
         second_look=True,
-        veto_any=1.8,
+        veto_any=1.75,
     ),
 }
 
@@ -297,6 +344,46 @@ def _released[T](function: Callable[..., T], *args: Any) -> T:
         release_memory()
 
 
+def _normalized(phrase: str) -> str:
+    return " ".join(phrase.split()).casefold()
+
+
+SPELLING = re.compile(r"[a-z']+(?: [a-z']+)*")
+"""A spelling or a rival as the page may give one: words of letters, as
+Parakeet writes them (``wake_ratio`` spells them in its lowercase pieces)."""
+
+
+def check_spelling(text: str) -> str:
+    """``text`` as a spelling or a rival, or ValueError."""
+    spelled = _normalized(text)
+    if not SPELLING.fullmatch(spelled):
+        raise ValueError(f"{text.strip()!r} is not written in letters a to z")
+    return spelled
+
+
+def edited_spellings(wake: WakeWordCtc, edit: ListEdit) -> tuple[str, ...]:
+    """The wake word's spellings with a person's ``edit``. The first, the one
+    the second opinion scores, stays first whatever the edit says: its
+    thresholds were set for it, and the next one could be a spelling the
+    score must never be read as ("okay now", ``wake_ratio``)."""
+    scored = _normalized(wake.spellings[0])
+    edited = (_normalized(s) for s in edit.apply(list(wake.spellings)))
+    return (scored, *dict.fromkeys(s for s in edited if s != scored))
+
+
+def edited_rivals(
+    wake: WakeWordCtc, edit: ListEdit, spellings: tuple[str, ...]
+) -> tuple[str, ...]:
+    """The wake word's rivals with a person's ``edit``; a spelling of the
+    wake word is never its own rival."""
+    spelled = {_normalized(s) for s in spellings}
+    return tuple(
+        dict.fromkeys(
+            _normalized(r) for r in edit.apply(list(wake.rivals)) if _normalized(r) not in spelled
+        )
+    )
+
+
 def to_float(pcm: bytes) -> np.ndarray:
     return np.frombuffer(pcm, dtype=np.int16).astype(np.float32) / 32768.0
 
@@ -325,14 +412,10 @@ class CtcWake:
         self.wake_words = wake_words
         self._ratios: dict[str, WakeRatio] = {}
         self._placers: dict[str, WakeVerifier] = {}
+        self._words: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {}
+        """Each wake word's spellings and rivals, as its graphs were built."""
         for wake_id, wake in wake_words.items():
-            if wake.threshold is not None:
-                ratio = WakeRatio(wake.spellings[0], threshold=wake.threshold, rivals=wake.rivals)
-                ratio.train(model)
-                self._ratios[wake_id] = ratio
-            self._placers[wake_id] = WakeVerifier(
-                WakeConfig(wake.spellings, scoring="best"), model.vocab, "en"
-            )
+            self._build(wake_id, wake, wake.spellings, wake.rivals)
         # The clearest satellite's encodes first (priority.py).
         self._lock = PriorityLock()
         self._working: set[asyncio.Task[Any]] = set()
@@ -347,6 +430,48 @@ class CtcWake:
 
     def knows(self, wake_id: str) -> bool:
         return wake_id in self._placers
+
+    def edit(
+        self,
+        wake_id: str,
+        spellings: ListEdit | None = None,
+        rivals: ListEdit | None = None,
+    ) -> None:
+        """The second opinion's words for ``wake_id`` as ``WAKE_WORDS`` has
+        them, with a person's changes (``wake_edits.WakeEdit``): how Parakeet
+        spells the wake word, and the rivals that keep a refusal. Blocking:
+        the graphs are built again when the words changed."""
+        wake = self.wake_words.get(wake_id)
+        if wake is None:
+            return
+        spelled = edited_spellings(wake, spellings or ListEdit())
+        self._build(wake_id, wake, spelled, edited_rivals(wake, rivals or ListEdit(), spelled))
+
+    def spellings(self, wake_id: str) -> tuple[str, ...]:
+        return self._words[wake_id][0]
+
+    def rivals(self, wake_id: str) -> tuple[str, ...]:
+        return self._words[wake_id][1]
+
+    def _build(
+        self,
+        wake_id: str,
+        wake: WakeWordCtc,
+        spellings: tuple[str, ...],
+        rivals: tuple[str, ...],
+    ) -> None:
+        if self._words.get(wake_id) == (spellings, rivals):
+            return
+        # Built aside and then put in place: a second opinion being judged
+        # meanwhile keeps the graphs it started with.
+        if wake.threshold is not None:
+            ratio = WakeRatio(spellings[0], threshold=wake.threshold, rivals=rivals)
+            ratio.train(self.model)
+            self._ratios[wake_id] = ratio
+        self._placers[wake_id] = WakeVerifier(
+            WakeConfig(spellings, scoring="best"), self.model.vocab, "en"
+        )
+        self._words[wake_id] = (spellings, rivals)
 
     async def encode(self, stage: str, pcm: bytes) -> Encoded:
         """The encoder over ``pcm``: what the second opinion and placement
@@ -400,14 +525,9 @@ class CtcWake:
         if ratio is None:
             return None
         wake = self.wake_words[wake_id]
-        if rejected_by not in wake.overrides or wake.threshold is None:
+        threshold = _overturn_limit(wake, sensitivity, rejected_by)
+        if rejected_by not in wake.overrides or threshold is None:
             return RatioVerdict(False)
-        threshold = (
-            wake.thresholds.get(rejected_by, wake.threshold)
-            + SENSITIVITY_SHIFTS[sensitivity][0]
-        )
-        if wake.ceiling is not None:
-            threshold = min(threshold, wake.ceiling)
         return await asyncio.to_thread(
             ratio.judge_log_probs, encoded.log_probs, True, threshold
         )
@@ -425,18 +545,93 @@ class CtcWake:
         wake = self.wake_words.get(wake_id)
         if ratio is None or wake is None:
             return None
-        limits = [] if wake.veto_any is None else [wake.veto_any]
-        if wake.veto is not None and margin is not None and margin >= VETO_MARGIN:
-            limits.append(wake.veto + SENSITIVITY_SHIFTS[sensitivity][1])
-        if not limits:
+        limit = _veto_limit(wake, margin, sensitivity)
+        if limit is None:
             return None
         judged = await asyncio.to_thread(ratio.judge_log_probs, encoded.log_probs)
         if judged.score is None:
             # Too short to hold the phrase: nothing to refuse it on.
             return RatioVerdict(False)
         return RatioVerdict(
-            judged.score > min(limits), judged.score, judged.rival, judged.rival_margin
+            judged.score > limit, judged.score, judged.rival, judged.rival_margin
         )
+
+    def judged_at(
+        self, wake_id: str, detail: dict[str, Any], sensitivity: str
+    ) -> bool | None:
+        """Whether a verdict the Kaldi verifier gave would have been an
+        acceptance at ``sensitivity``, from what it kept of it (``detail``:
+        Kaldi's result, and the score and rival behind a second opinion or a
+        veto) -- by the rules ``second_opinion`` and ``veto`` apply, without
+        hearing the audio again. None when it kept too little to tell: a
+        verdict from before the veto, or from before ``confusable`` refusals
+        were put to the score.
+
+        A wake word whose refusals are looked at again
+        (``WakeWordCtc.second_look``) wakes on either look, and the verifier
+        keeps what it made of both (``first_look``, ``second_look``). With
+        one look kept, a refusal here cannot be told from a wake word the
+        later window would have brought back, so it is None, unless the
+        verifier said why it did not look again (``no_second_look``): that
+        was the time the verdict took or who was waiting on it, which no
+        sensitivity changes. That leaves out an acceptance that a stricter
+        sensitivity would have refused at first, and every refusal from
+        before the second look.
+        """
+        earlier, later = detail.get("first_look"), detail.get("second_look")
+        if isinstance(earlier, dict):
+            looks = [earlier, detail]
+        elif isinstance(later, dict):
+            looks = [detail, later]
+        else:
+            looks = [detail]
+        judged = [self._look_judged_at(wake_id, look, sensitivity) for look in looks]
+        if True in judged:
+            return True
+        if None in judged:
+            return None
+        if len(looks) == 1 and self.looks_again(wake_id) and "no_second_look" not in detail:
+            return None
+        return False
+
+    def _look_judged_at(
+        self, wake_id: str, detail: dict[str, Any], sensitivity: str
+    ) -> bool | None:
+        """``judged_at`` for one look: one window's Kaldi result and what
+        Parakeet scored it."""
+        kaldi = detail.get("accepted")
+        if not isinstance(kaldi, bool) or detail.get("error") is not None:
+            return None
+        wake = self.wake_words.get(wake_id)
+        ratio = self._ratios.get(wake_id)
+        if wake is None or ratio is None:
+            # No second opinion, so no sensitivity: Kaldi's verdict stands.
+            return kaldi
+        opinion = detail.get("second_opinion")
+        if not isinstance(opinion, dict):
+            opinion = None
+        score = None if opinion is None else opinion.get("score")
+        if kaldi:
+            if not self.vetoes(wake_id):
+                return True
+            margin = detail.get("confusable_margin")
+            if opinion is None or "vetoed" not in opinion:
+                # Nothing was scored: it could not have been vetoed, unless
+                # the verdict is older than the veto.
+                return None if _veto_limit(wake, margin, BALANCED) is not None else True
+            if score is None:
+                return True  # too short to hold the phrase
+            limit = _veto_limit(wake, margin, sensitivity)
+            return limit is None or score <= limit
+        rejected_by = detail.get("rejected_by")
+        threshold = _overturn_limit(wake, sensitivity, rejected_by)
+        if rejected_by not in wake.overrides or threshold is None:
+            return False
+        if opinion is None or "overturned" not in opinion:
+            return None
+        if score is None:
+            return False  # too short to hold the phrase
+        return ratio.kept_by(score, opinion.get("rival_margin"), threshold) is None
 
     async def place(
         self, wake_id: str, encoded: Encoded, offset: float, kaldi_end: float
@@ -450,10 +645,8 @@ class CtcWake:
         (engine.py ``_place``), then never before Kaldi's end plus
         ``KALDI_LEAD``.
         """
-        placer = self._placers[wake_id]
-        wake = self.wake_words[wake_id]
         return await asyncio.to_thread(
-            self._place, placer, wake, encoded, offset, kaldi_end
+            self._place, self._placers[wake_id], encoded, offset, kaldi_end
         )
 
     async def _in_thread[T](self, stage: str, function: Callable[..., T], *args: Any) -> T:
@@ -495,7 +688,6 @@ class CtcWake:
     @staticmethod
     def _place(
         placer: WakeVerifier,
-        wake: WakeWordCtc,
         encoded: Encoded,
         offset: float,
         kaldi_end: float,
@@ -505,8 +697,6 @@ class CtcWake:
         found = placer.verify_log_probs(log_probs, frame_seconds, max_end=bound)
         end = int((kaldi_end - offset) / frame_seconds) - 1
         if found.phrase is not None:
-            end = (
-                max(found.end, end) if found.phrase in wake.partial else found.end
-            )
+            end = found.end
         placed = offset + (end + 1) * frame_seconds
         return max(placed, kaldi_end + KALDI_LEAD), found.phrase

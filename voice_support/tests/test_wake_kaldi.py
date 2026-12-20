@@ -28,6 +28,7 @@ from voice.kaldi.config import ServiceConfig  # noqa: E402
 from voice.protocol import ms_to_bytes  # noqa: E402
 from voice.verify import (  # noqa: E402
     BALANCED,
+    FEWER_FALSE_WAKES,
     FEWER_MISSES,
     SPLIT_KALDI,
     SPLIT_NONE,
@@ -522,7 +523,13 @@ async def test_a_refusal_is_looked_at_again_a_little_later():
 
     assert answer.accepted
     assert answer.reason == "overturned_last"
-    assert answer.detail["first_look"]["reason"] == "prefix"
+    # The first look is kept in brief beside the later one, to judge the
+    # verdict again from at another sensitivity
+    first = answer.detail["first_look"]
+    assert first["reason"] == "prefix"
+    assert (first["accepted"], first["rejected_by"]) == (False, "prefix")
+    assert first["second_opinion"]["overturned"] is False
+    assert "second_look" not in answer.detail
     # Both windows whole, the later one TAIL_MS on, and Parakeet asked of each
     assert verifier.windows == [PREROLL, PREROLL]
     assert [refusal for refusal, _, _ in ctc.judged] == ["prefix", "last"]
@@ -530,6 +537,29 @@ async def test_a_refusal_is_looked_at_again_a_little_later():
     # one encoding of the first window, one of placement's slice, no third
     assert [stage for stage, _ in ctc.encoded] == [OPINION, PLACEMENT]
     assert ctc.judged[1][1] == ms_to_bytes(min(RATIO_WINDOW_MS, PREROLL_MS + TAIL_MS))
+
+
+@pytest.mark.asyncio
+async def test_a_refusal_that_stands_keeps_what_the_later_window_came_to():
+    # Kaldi finds no phrase in the later window, so the first refusal is the
+    # one reported, with the later look in brief beside it
+    ctc = Ctc(overturned=False, second_look=True)
+    verifier = Verifier(
+        [
+            result(False, split=0.5, rejected_by="prefix"),
+            result(False, rejected_by="short"),
+        ],
+        split=SPLIT_PLACED,
+        ctc=ctc,
+    )
+    answer = await verify(verifier, PREROLL_MS + TAIL_MS)
+
+    assert not answer.accepted
+    assert answer.reason == "prefix"
+    assert "offset_ms" not in answer.detail
+    later = answer.detail["second_look"]
+    assert (later["accepted"], later["rejected_by"]) == (False, "short")
+    assert "first_look" not in answer.detail and "no_second_look" not in answer.detail
 
 
 @pytest.mark.asyncio
@@ -572,6 +602,7 @@ async def test_a_run_that_ended_is_not_looked_at_again():
     assert not answer.accepted
     assert answer.reason == "prefix"
     assert verifier.windows == [PREROLL]
+    assert answer.detail["no_second_look"] == "no more audio"
 
 
 @pytest.mark.asyncio
@@ -790,6 +821,19 @@ async def test_the_sensitivity_reaches_the_second_opinion_and_the_veto():
     assert (await verify(verifier, PREROLL_MS)).accepted
     assert [sensitivity for _, _, sensitivity in ctc.judged] == [FEWER_MISSES]
     assert [sensitivity for _, _, sensitivity in ctc.vetoes_asked] == [FEWER_MISSES]
+
+
+@pytest.mark.asyncio
+async def test_a_wake_words_own_sensitivity_reaches_the_second_opinion():
+    ctc = Ctc(overturned=True, vetoed=False)
+    verifier = Verifier(
+        [result(False, split=0.8, rejected_by="last")], split=SPLIT_KALDI, ctc=ctc
+    )
+    verifier.set_sensitivity(FEWER_MISSES)
+    verifier.set_wake_word_sensitivity("okay_nabu", FEWER_FALSE_WAKES)
+
+    assert (await verify(verifier, PREROLL_MS)).reason == "overturned_last"
+    assert [sensitivity for _, _, sensitivity in ctc.judged] == [FEWER_FALSE_WAKES]
 
 
 def test_an_unknown_sensitivity_is_refused():

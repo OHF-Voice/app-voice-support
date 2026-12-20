@@ -12,15 +12,14 @@ SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 
 WORKDIR /usr/src/voice
 
-# perl is Kaldi's: its egs scripts validate the lexicon with it. Only the
-# builder needs it, which is the point of building the graphs here.
+# No Perl: voice/kaldi/lang.py does the part of building graphs that
+# Kaldi's scripts do in it, here and in the app alike.
 COPY requirements.txt ./
 RUN \
     apt-get update \
     && apt-get install -y --no-install-recommends \
         binutils \
         curl \
-        perl \
         python3 \
         python3-pip \
         python3-venv \
@@ -83,16 +82,19 @@ RUN \
     fi
 
 
-# The graphs for every wake word in wake.yaml, built here so that the image
-# below can ship without a trainer: Kaldi's binaries and egs scripts,
-# OpenFST and the training FSTs are ~190 MB that nothing needs once the
-# graphs exist. A wake word cannot be added without rebuilding the image.
+# The graphs for every wake word in wake.yaml, built here so that the app
+# starts on them at once. The image below keeps only what rebuilding one
+# runs (``SpeechTools.graph_tools``, ~14 MB more), for the page to edit a
+# wake word's confusables and pronunciations with; the rest of Kaldi and
+# OpenFST and the training FSTs are ~180 MB it leaves behind. A wake word cannot be
+# added without rebuilding the image.
 RUN \
     if [ -f voice/kaldi/decoderd/verify_decoderd ]; then \
         /usr/src/.venv/bin/python3 -m voice --build-graphs; \
     fi
 
-# What the decoder links and opens, and nothing else.
+# What the decoder links and opens, and what rebuilding a wake word's graphs
+# runs.
 COPY script/ ./script/
 RUN /usr/src/.venv/bin/python3 script/prune_runtime local /usr/src/lean-local
 
@@ -153,13 +155,25 @@ COPY wake.yaml config.yaml ./
 COPY voice/ ./voice/
 COPY --from=frontend /usr/src/frontend/dist/ ./frontend/
 
-# The data directory (recordings, settings, the downloaded CTC model),
-# writable by whichever user the container is run as, and what a new named
-# volume mounted here starts out as. The rest of the image is never written.
+# The data directory (recordings, settings, the downloaded CTC model, edited
+# wake words' graphs), writable by whichever user the container is run as,
+# and what a new named volume mounted here starts out as. The rest of the
+# image is never written.
+#
+# The decoder, and what rebuilding a wake word's graphs runs, find every
+# library they link. The tools are run with Kaldi's and OpenFST's lib folders
+# on LD_LIBRARY_PATH (SpeechTools.extended_env), as here: OpenFST's programs
+# were linked with a RUNPATH of the folder they were built in.
 RUN \
     mkdir -m 1777 /data \
     && if [ -f voice/kaldi/decoderd/verify_decoderd ]; then \
-        ldd voice/kaldi/decoderd/verify_decoderd > /dev/null; \
+        ldd voice/kaldi/decoderd/verify_decoderd > /dev/null \
+        && for program in local/wake-kaldi-tools/*/bin/*; do \
+            if LD_LIBRARY_PATH=local/wake-kaldi-tools/kaldi/lib:local/wake-kaldi-tools/openfst/lib \
+                ldd "${program}" | grep -q "not found"; then \
+                echo "${program} cannot find a library" && exit 1; \
+            fi; \
+        done; \
     fi
 
 EXPOSE 10900
@@ -170,7 +184,8 @@ ENTRYPOINT ["python3", "-m", "voice"]
 
 
 # ---------------------------------------------------------------------------
-# The app: no compiler, no Kaldi binaries, no OpenFST, no training FSTs.
+# The app: no compiler, and of Kaldi and OpenFST only the decoder and what
+# rebuilding a wake word's graphs runs.
 # ---------------------------------------------------------------------------
 FROM ${BUILD_FROM}
 
@@ -208,9 +223,19 @@ COPY wake.yaml config.yaml ./
 COPY voice/ ./voice/
 COPY --from=frontend /usr/src/frontend/dist/ ./frontend/
 
+# The decoder, and what rebuilding a wake word's graphs runs, find every
+# library they link. The tools are run with Kaldi's and OpenFST's lib folders
+# on LD_LIBRARY_PATH (SpeechTools.extended_env), as here: OpenFST's programs
+# were linked with a RUNPATH of the folder they were built in.
 RUN \
     if [ -f voice/kaldi/decoderd/verify_decoderd ]; then \
-        ldd voice/kaldi/decoderd/verify_decoderd > /dev/null; \
+        ldd voice/kaldi/decoderd/verify_decoderd > /dev/null \
+        && for program in local/wake-kaldi-tools/*/bin/*; do \
+            if LD_LIBRARY_PATH=local/wake-kaldi-tools/kaldi/lib:local/wake-kaldi-tools/openfst/lib \
+                ldd "${program}" | grep -q "not found"; then \
+                echo "${program} cannot find a library" && exit 1; \
+            fi; \
+        done; \
     fi
 
 WORKDIR /
