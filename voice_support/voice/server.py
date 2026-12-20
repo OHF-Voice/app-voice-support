@@ -424,6 +424,8 @@ class _Run:
                 wake_word_phrase=phrase,
                 satellite_id=start.satellite_id,
                 wake_word_audio_ms=start.wake_word_audio_ms,
+                arrived=began,
+                held_up=lambda: utterance.held_up(key),
             )
             verdict = await self._judge_unless_decided(utterance, key, request)
             if self.recording is not None:

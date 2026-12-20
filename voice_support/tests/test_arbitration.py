@@ -85,6 +85,22 @@ async def test_a_clearer_run_starts_at_once_and_a_less_clear_one_waits():
     assert utterance.reason() == ANSWERED_ELSEWHERE
 
 
+async def test_a_run_knows_which_others_its_verdict_holds_up():
+    arbiter = Arbiter(clock=Clock())
+    utterance = arbiter.heard("kitchen", "okay nabu", 20.0)
+    assert await arbiter.turn(utterance, "kitchen")
+    assert utterance.held_up("kitchen") == 0
+
+    arbiter.heard("office", "okay nabu", 16.0)
+    office = asyncio.ensure_future(arbiter.turn(utterance, "office"))
+    await settle()
+    assert utterance.held_up("kitchen") == 1  # waiting its turn
+
+    assert not await arbiter.verdict(utterance, "kitchen", False)
+    assert await asyncio.wait_for(office, 1)
+    assert utterance.held_up("office") == 0  # a refused run waits on nothing
+
+
 async def test_a_less_clear_run_is_verified_once_the_clearer_is_refused():
     arbiter = Arbiter(clock=Clock())
     utterance = arbiter.heard("kitchen", "okay nabu", 20.0)

@@ -47,6 +47,7 @@ import hashlib
 import logging
 import shutil
 import tempfile
+import time
 import wave
 from collections.abc import Callable
 from dataclasses import replace
@@ -102,6 +103,17 @@ _LOGGER = logging.getLogger(__name__)
 TAIL_MS = 300
 """How far the window slides when the wake phrase ran off its end, and how
 far past the detection the end of the phrase is looked for."""
+
+SECOND_LOOK_BY = 0.8
+"""A refusal is looked at again (``ctc_wake.WakeWordCtc.second_look``) only
+if it came within this many seconds of the run reaching the app. Home
+Assistant accepts a detection it has no verdict for after 2 s, so a refusal
+that comes late is a false wake, and the second look is one more decode: on a
+Home Assistant Green 0.5 s, 0.75 s at most, beside the encoder. There a lone
+satellite's first refusal comes in a median 0.62 s and nine in ten within
+0.9 s. A machine too slow for that, a busy one, and a satellite that waited
+its turn behind a clearer one have a first refusal that comes later, and
+theirs stands."""
 
 EDGE_SECONDS = 0.03
 """The alignment is "at the end" of the window within this much of it."""
@@ -496,12 +508,14 @@ class KaldiVerifier(Verifier):
 
         # Parakeet's encoder, beside the decode rather than after it: the
         # second opinion's window now, placement's once the audio past the
-        # detection is in. Whether either is needed is Kaldi's to say.
+        # detection is in. Whether either is needed is Kaldi's to say. For a
+        # wake word whose refusals are looked at again, placement's encoding
+        # is the later window's second opinion as well (_opinion).
         speculative: list[asyncio.Task[Encoded]] = []
         if ctc is not None:
             if opinion_pcm := self._opinion_pcm(pcm, end):
                 speculative.append(self._encode(ctc, OPINION, opinion_pcm))
-            if may_place and has_tail:
+            if has_tail and (may_place or ctc.looks_again(wake.id)):
                 speculative.append(self._encode(ctc, PLACEMENT, self._placement_pcm(pcm, end)))
 
         decoding = self._background(self._decode(wake.id, pcm[start:end]))
@@ -516,7 +530,7 @@ class KaldiVerifier(Verifier):
 
         try:
             verdict = await self._judged(
-                wake.id, pcm, final, start, end, await asyncio.shield(decoding), ctc
+                wake.id, pcm, final, start, end, await asyncio.shield(decoding), ctc, request
             )
         except BaseException:
             self._drop(speculative)
@@ -534,11 +548,16 @@ class KaldiVerifier(Verifier):
         end: int,
         result: VerifyResult,
         ctc: CtcWake | None,
+        request: VerifyRequest | None = None,
     ) -> Verdict | MoreAudio:
         """The verdict, once Kaldi has decoded the window."""
         tail = ms_to_bytes(TAIL_MS)
         if result.error is not None:
             return self._unverified(result)
+        if ctc is not None and ctc.looks_again(wake_id):
+            return await self._looked_twice(
+                wake_id, pcm, final, start, end, result, ctc, request
+            )
         offset = start
         if (not result.accepted) and self._ran_into_edge(result, end - start):
             # The phrase ended at the edge of the window, which means the
@@ -553,7 +572,102 @@ class KaldiVerifier(Verifier):
                 retry = await self._decode(wake_id, pcm[start + tail : end + tail])
                 if (retry.error is None) and (retry.accepted or (retry.split is not None)):
                     result, offset = retry, start + tail
+        return await self._settled(wake_id, pcm, final, start, end, result, offset, ctc)
 
+    async def _looked_twice(
+        self,
+        wake_id: str,
+        pcm: bytes,
+        final: bool,
+        start: int,
+        end: int,
+        result: VerifyResult,
+        ctc: CtcWake,
+        request: VerifyRequest | None,
+    ) -> Verdict | MoreAudio:
+        """The verdict for a wake word whose refusals are looked at again
+        (``ctc_wake.WakeWordCtc.second_look``): Kaldi and Parakeet on the
+        window ending at the detection, and if they refuse it, both again on
+        the window ``TAIL_MS`` later. Either acceptance wakes.
+
+        Unlike the slide above, the later window does not replace the first
+        before Parakeet is asked, and it is not kept for phrases against the
+        window's edge: sliding whenever Kaldi refused took wake words away
+        that Parakeet would have overturned on the first window.
+
+        Home Assistant accepts a detection it has no verdict for after 2 s,
+        so a refusal that comes late is a false wake, and Parakeet's encoder
+        takes one slice at a time, about a third of a second each on a Home
+        Assistant Green. The later window therefore costs no encoding of its
+        own: its second opinion is read from placement's (_opinion), which
+        has been under way since the audio past the detection came in. What
+        the second look adds is one decode. A first refusal that came too
+        late for that stands (``SECOND_LOOK_BY``), and so does one that
+        another satellite's run is waiting on: on a Green that run would have
+        its own verdict 0.5 s later, close to the 2 s. Neither holds for a
+        phrase against the window's edge, which the slide above has always
+        decoded again: that takes no longer than it did.
+        """
+        tail = ms_to_bytes(TAIL_MS)
+        first = await self._settled(wake_id, pcm, final, start, end, result, start, ctc)
+        if isinstance(first, MoreAudio) or first.accepted:
+            return first
+        slid = (not result.accepted) and self._ran_into_edge(result, end - start)
+        if request is not None and not slid:
+            if request.held_up is not None and (others := request.held_up()) > 0:
+                first.detail["no_second_look"] = f"{others} more waiting"
+                return first
+            if request.arrived is not None:
+                waited = time.monotonic() - request.arrived
+                if waited > SECOND_LOOK_BY:
+                    first.detail["no_second_look"] = f"refused after {round(waited * 1000)} ms"
+                    return first
+        if len(pcm) < end + tail:
+            if not final:
+                return MoreAudio(ms=TAIL_MS - bytes_to_ms(len(pcm) - end))
+            # A satellite that stopped streaming is judged on what there is.
+            first.detail["no_second_look"] = "no more audio"
+            return first
+        retry = await self._decode(wake_id, pcm[start + tail : end + tail])
+        if retry.error is not None:
+            first.detail["no_second_look"] = "decode failed"
+            return first
+        second = await self._settled(
+            wake_id, pcm, final, start, end, retry, start + tail, ctc
+        )
+        if isinstance(second, MoreAudio):
+            return second
+        # Both looks are kept, the one not reported in brief: what each
+        # would have been at another sensitivity is worked out from them
+        # (``CtcWake.judged_at``).
+        if not (second.accepted or retry.split is not None):
+            # Nothing in the later window to report: the first refusal stands.
+            first.detail["second_look"] = self._look(second)
+            return first
+        second.detail["first_look"] = self._look(first)
+        return second
+
+    @staticmethod
+    def _look(verdict: Verdict) -> dict[str, Any]:
+        """What one look came to, to keep beside the look that is reported."""
+        kept = ("accepted", "rejected_by", "confusable_margin", "error", "second_opinion")
+        return {"reason": verdict.reason, **{k: verdict.detail.get(k) for k in kept}}
+
+    async def _settled(
+        self,
+        wake_id: str,
+        pcm: bytes,
+        final: bool,
+        start: int,
+        end: int,
+        result: VerifyResult,
+        offset: int,
+        ctc: CtcWake | None,
+    ) -> Verdict | MoreAudio:
+        """What Parakeet makes of Kaldi's ``result`` for the window that
+        starts ``offset`` bytes into the run, and where the command begins.
+        ``start`` and ``end`` are the window that ends at the detection."""
+        tail = ms_to_bytes(TAIL_MS)
         # The window the encoder started on, unless the retry moved it.
         window_end = offset + (end - start)
         sensitivity = self.sensitivity_for(wake_id)
@@ -567,12 +681,9 @@ class KaldiVerifier(Verifier):
         # waiting for the audio placement needs, so a refusal is not held up.
         veto: RatioVerdict | None = None
         if ctc is not None and result.accepted and ctc.vetoes(wake_id):
-            if opinion_pcm := self._opinion_pcm(pcm, window_end):
+            if (encoded := await self._opinion(ctc, wake_id, pcm, window_end, end)) is not None:
                 veto = await ctc.veto(
-                    wake_id,
-                    result.confusable_margin,
-                    await asyncio.shield(self._encode(ctc, OPINION, opinion_pcm)),
-                    sensitivity,
+                    wake_id, result.confusable_margin, encoded, sensitivity
                 )
         vetoed = veto is not None and veto.overturned
 
@@ -598,15 +709,10 @@ class KaldiVerifier(Verifier):
                 verdict = replace(verdict, accepted=False, reason=VETOED)
         if second_opinion:
             assert ctc is not None
-            opinion_pcm = self._opinion_pcm(pcm, window_end)
+            encoded = await self._opinion(ctc, wake_id, pcm, window_end, end)
             opinion = (
-                await ctc.second_opinion(
-                    wake_id,
-                    result.rejected_by,
-                    await asyncio.shield(self._encode(ctc, OPINION, opinion_pcm)),
-                    sensitivity,
-                )
-                if opinion_pcm
+                await ctc.second_opinion(wake_id, result.rejected_by, encoded, sensitivity)
+                if encoded is not None
                 else None
             )
             if opinion is not None:
@@ -783,6 +889,32 @@ class KaldiVerifier(Verifier):
         for task in tasks:
             if not task.done():
                 task.cancel()
+
+    async def _opinion(
+        self, ctc: CtcWake, wake_id: str, pcm: bytes, window_end: int, end: int
+    ) -> Encoded | None:
+        """The encoder's view of the second opinion's window, the one that
+        ends ``window_end`` bytes into the run; None when there is no audio
+        for it. ``end`` is the detection.
+
+        For the later window of a wake word whose refusals are looked at
+        again, that is placement's encoding without its lead: placement reads
+        from ``PLACE_BEFORE_SECONDS`` before the detection to ``TAIL_MS``
+        past it, and the later window is the last ``RATIO_WINDOW_MS`` of
+        that. Its scores are not those of the window encoded on its own (a
+        quarter of them differ by more than 0.3), but they accept as many
+        wake words and no more of anything else (ctc_wake.py), and a second
+        look then waits for one decode rather than a decode and an encoding.
+        """
+        opinion_pcm = self._opinion_pcm(pcm, window_end)
+        if not opinion_pcm:
+            return None
+        if window_end > end and ctc.looks_again(wake_id):
+            placement_pcm = self._placement_pcm(pcm, end)
+            encoded = await asyncio.shield(self._encode(ctc, PLACEMENT, placement_pcm))
+            lead = (len(placement_pcm) - len(opinion_pcm)) / BYTE_RATE
+            return ctc.without_lead(encoded, lead)
+        return await asyncio.shield(self._encode(ctc, OPINION, opinion_pcm))
 
     @staticmethod
     def _opinion_pcm(pcm: bytes, window_end: int) -> bytes:
