@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **Kept wake words say what heard them.** Each recording on the **Debug**
+  page, and in its download, now says which satellite device heard it
+  (maker, model and firmware, as Home Assistant knows them) and which
+  versions of Voice Support and Home Assistant, on which machine. The app
+  asks Home Assistant and the Supervisor only while **Keep wake word
+  audio** is on, which is why it now has access to their APIs. Recordings
+  kept before this version leave those empty.
 - **Fewer false wakes on "Hey Mycroft".** The second opinion now also
   refuses a Hey Mycroft the first check accepted when it is sure that was
   not it, as it already does for Okay Nabu and Hey Jarvis. In the one

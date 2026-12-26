@@ -32,7 +32,7 @@ import secrets
 import time
 import wave
 import zipfile
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -72,6 +72,10 @@ TAIL_WAIT_SECONDS = 3.0
 """How long to wait for the audio past the detection, which arrives in real
 time behind an accepted wake word and not at all behind a refused one."""
 
+HEARD_BY_WAIT_SECONDS = 5.0
+"""How long to wait for Home Assistant to say what heard a wake word
+(``home_assistant.py``) before keeping it without."""
+
 STOP_WAIT_SECONDS = 5.0
 
 TAGS = ("wake_word", "not_wake_word")
@@ -91,6 +95,16 @@ _ID = re.compile(r"^\d{8}-\d{6}-\d{3}-[0-9a-f]{4}$")
 recordings were made, and a little at random for two heard at once."""
 
 Listener = Callable[[str, Any], None]
+
+HeardBy = Callable[[str | None], Awaitable[dict[str, Any]]]
+"""For a satellite: ``home_assistant_version``, ``server`` and
+``satellite_device`` (``HomeAssistantInfo.heard_by``)."""
+
+NOT_ASKED: dict[str, Any] = {
+    "home_assistant_version": None,
+    "server": None,
+    "satellite_device": None,
+}
 
 
 class Audio(Protocol):
@@ -128,6 +142,9 @@ class Recording:
     wake_word_id: str | None = None
     """The id of the wake word the phrase names; None to go by the phrase."""
 
+    app_version: str | None = None
+    """This app's, when it heard it."""
+
     def heard(self, clarity: float | None, utterance: Utterance) -> None:
         self.clarity = clarity
         self.utterance = utterance
@@ -141,9 +158,13 @@ class Recording:
     def detection_ms(self) -> int:
         return self.start.wake_word_audio_ms
 
-    def to_json(self, audio_start: int, pcm: bytes) -> dict[str, Any]:
+    def to_json(
+        self, audio_start: int, pcm: bytes, heard_by: dict[str, Any] | None = None
+    ) -> dict[str, Any]:
         """The recording as it is kept, sent to the page and archived.
-        ``pcm`` is the WAV's audio, ``audio_start`` bytes into the run."""
+        ``pcm`` is the WAV's audio, ``audio_start`` bytes into the run;
+        ``heard_by`` what Home Assistant says heard it."""
+        heard_by = heard_by or NOT_ASKED
         # How loud it is, measured as arbitration measures clarity. The page
         # plays every recording at about one loudness from this: a far
         # satellite's wake word can be 40 dB below a near one's.
@@ -188,6 +209,10 @@ class Recording:
                 "utterance": None if self.utterance is None else self.utterance.id,
                 "satellites": None if self.utterance is None else self.utterance.summary(),
                 "verifier": self.verifier,
+                "app_version": self.app_version,
+                "home_assistant_version": heard_by.get("home_assistant_version"),
+                "server": heard_by.get("server"),
+                "satellite_device": heard_by.get("satellite_device"),
                 "audio": {
                     "start_ms": bytes_to_ms(audio_start),
                     "duration_ms": bytes_to_ms(len(pcm)),
@@ -226,10 +251,14 @@ class WakeDebug:
         limit: int = LIMIT,
         about: Callable[[], dict[str, Any]] | None = None,
         config_files: list[Path] | None = None,
+        app_version: str | None = None,
+        heard_by: HeardBy | None = None,
     ) -> None:
         self.folder = Path(folder)
         self.limit = limit
         self._about = about or dict
+        self._app_version = app_version
+        self._heard_by = heard_by
         self._config_files = [Path(path) for path in config_files or []]
         self.enabled = False
         self._recordings: dict[str, dict[str, Any]] = {}
@@ -382,6 +411,7 @@ class WakeDebug:
             start=start,
             verifier=described,
             wake_word_id=wake_word_id,
+            app_version=self._app_version,
         )
 
     def keep(self, recording: Recording, audio: Audio) -> None:
@@ -406,7 +436,8 @@ class WakeDebug:
             _LOGGER.debug("Not kept %s: the run sent no audio", recording.id)
             return
 
-        data = await asyncio.to_thread(recording.to_json, start, pcm)
+        heard_by = await self._ask_heard_by(recording)
+        data = await asyncio.to_thread(recording.to_json, start, pcm, heard_by)
         async with self._writing:
             await asyncio.to_thread(self._write_recording, data, pcm)
             self._recordings[recording.id] = data
@@ -420,6 +451,18 @@ class WakeDebug:
             data["reason"],
         )
         self._emit("state", self.state())
+
+    async def _ask_heard_by(self, recording: Recording) -> dict[str, Any]:
+        """What Home Assistant says heard it; nulls when it says nothing in
+        time, or the app cannot ask."""
+        if self._heard_by is None:
+            return NOT_ASKED
+        try:
+            async with asyncio.timeout(HEARD_BY_WAIT_SECONDS):
+                return await self._heard_by(recording.start.satellite_id)
+        except Exception as err:  # pylint: disable=broad-except
+            _LOGGER.debug("Not asked what heard %s: %r", recording.id, err)
+            return NOT_ASKED
 
     def _write_recording(self, data: dict[str, Any], pcm: bytes) -> None:
         self._recordings_dir.mkdir(parents=True, exist_ok=True)
@@ -563,6 +606,16 @@ Each recording:
   `satellites` -- every satellite that heard the same wake word, and what
   became of each. `utterance` is the same for every recording of one wake
   word heard by several satellites, null when it was never compared.
+- `app_version` -- this app's version when it heard it.
+- `home_assistant_version`, and `server`: the machine the app and Home
+  Assistant run on -- `machine` (the board or image, such as `green`,
+  `raspberrypi5-64` or `generic-x86-64`), `arch` and `operating_system`.
+- `satellite_device` -- the satellite as Home Assistant's device registry
+  has it: `manufacturer`, `model`, `model_id`, `sw_version` (its firmware)
+  and `hw_version`, each null when the registry has none.
+- Those three are null when the app could not ask Home Assistant: outside
+  an app the Supervisor installed, or kept by an older version, which had no
+  `app_version` either.
 - `tag` -- `wake_word` or `not_wake_word` as tagged by a person, or null.
 """
 

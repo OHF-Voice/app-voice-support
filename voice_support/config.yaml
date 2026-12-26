@@ -18,6 +18,14 @@ init: false
 # choice, the wake word sensitivity, is made on the app's page.
 discovery:
   - voice_support
+# Debug mode notes what heard each wake word it keeps, so that a recording
+# sent in says so: the satellite's model and firmware, from Home Assistant's
+# device registry (homeassistant_api), and Home Assistant's version and the
+# machine it runs on, from the Supervisor (hassio_api, with the default role,
+# which can only read such information). Nothing is asked while debug mode is
+# off, and nothing is changed (voice/home_assistant.py).
+hassio_api: true
+homeassistant_api: true
 # Home Assistant reaches the app by its container hostname on the Supervisor
 # network, so the port is here only to be reachable for debugging, and is not
 # published on the host.

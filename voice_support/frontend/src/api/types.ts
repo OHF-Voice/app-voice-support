@@ -222,6 +222,24 @@ export interface HeardBy {
   answered: boolean;
 }
 
+/** The machine the app and Home Assistant run on, from the Supervisor. */
+export interface ServerInfo {
+  /** The board or image: ``green``, ``raspberrypi5-64``, ``generic-x86-64``. */
+  machine: string | null;
+  arch: string | null;
+  operating_system: string | null;
+}
+
+/** The satellite as Home Assistant's device registry has it. */
+export interface SatelliteDevice {
+  manufacturer: string | null;
+  model: string | null;
+  model_id: string | null;
+  /** Its firmware. */
+  sw_version: string | null;
+  hw_version: string | null;
+}
+
 export interface Recording {
   id: string;
   /** ISO 8601, UTC. */
@@ -248,6 +266,14 @@ export interface Recording {
   utterance?: string | null;
   satellites: HeardBy[] | null;
   verifier: Record<string, unknown>;
+  /** This app's version when it heard it; missing from recordings kept by
+   * older versions, as are the three below. */
+  app_version?: string | null;
+  /** The three below are null when the app could not ask Home Assistant:
+   * outside an app the Supervisor installed. */
+  home_assistant_version?: string | null;
+  server?: ServerInfo | null;
+  satellite_device?: SatelliteDevice | null;
   audio: {
     start_ms: number;
     duration_ms: number;

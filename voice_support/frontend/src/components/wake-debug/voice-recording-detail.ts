@@ -177,6 +177,16 @@ export class VoiceRecordingDetail extends LitElement {
       l("detail.satellite"),
       html`${satelliteLabel(r.satellite_id, l)} <code>${r.satellite_id ?? ""}</code>`,
     ]);
+    const device = r.satellite_device;
+    if (device) {
+      const made = [device.manufacturer, device.model].filter(Boolean).join(" ");
+      const parts = [
+        made,
+        device.sw_version ? l("detail.firmware", { version: device.sw_version }) : "",
+        device.hw_version ? l("detail.hardware", { version: device.hw_version }) : "",
+      ].filter(Boolean);
+      if (parts.length) facts.push([l("detail.device"), parts.join(" · ")]);
+    }
     facts.push([
       l("detail.wake_word"),
       html`${r.wake_word} <code>${r.wake_word_id}</code>`,
@@ -310,6 +320,14 @@ export class VoiceRecordingDetail extends LitElement {
         }`,
       ]);
     }
+    const versions = [
+      r.app_version ? l("detail.app_version", { version: r.app_version }) : "",
+      r.home_assistant_version
+        ? l("detail.home_assistant_version", { version: r.home_assistant_version })
+        : "",
+      r.server?.machine ? l("detail.machine", { machine: r.server.machine }) : "",
+    ].filter(Boolean);
+    if (versions.length) facts.push([l("detail.versions"), versions.join(" · ")]);
     if (r.tagged_at) facts.push([l("detail.tagged"), formatFull(r.tagged_at)]);
     return facts;
   }
