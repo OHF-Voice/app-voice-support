@@ -1,8 +1,10 @@
 # The app's page
 
-The page the app serves on its ingress port (`voice/ui/server.py`): debug
-mode for wake word verification, where the wake words a satellite sends are
-kept, listened to, tagged and downloaded. Built with the ESPHome Device
+The page the app serves on its ingress port (`voice/ui/server.py`), in two
+pages: Settings, the wake word sensitivity, and Debug, debug mode for wake
+word verification, where the wake words a satellite sends are kept, listened
+to, tagged and downloaded. Each is at its own path (`/settings`, `/debug`,
+`src/util/route.ts`). Built with the ESPHome Device
 Builder's stack and look — Lit, Home Assistant's Web Awesome, rspack,
 TypeScript — and much of its plumbing (see NOTICE).
 

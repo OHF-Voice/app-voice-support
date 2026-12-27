@@ -12,7 +12,8 @@ The same decode aligns the phrase, so it also says where the wake word ends.
 That is a better boundary for speech-to-text than the detection itself,
 which is only where a threshold was crossed; Parakeet's CTC head, once it is
 loaded (``ctc_wake``), places it better still, and gives a second opinion on
-a `prefix` or `last` refusal.
+a refusal (`prefix` or `last`, and for some wake words `confusable`), and for
+some wake words on an acceptance too (the veto).
 
 What Parakeet reads does not depend on Kaldi's answer -- the second opinion's
 window ends at the detection, and placement reads from a fixed distance
@@ -43,16 +44,22 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
-import json
 import logging
 import shutil
 import tempfile
 import wave
+from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from . import wake_edits
+from .wake_edits import WakeEdit, kaldi_edits
 from .kaldi import (
+    ConfigError,
+    PreparedModel,
+    WakeWordConfig,
+    build_signature,
     ResidentDecoder,
     ServiceConfig,
     SharedDecoder,
@@ -65,9 +72,7 @@ from .kaldi import (
     prepare_model,
     train_wake_word,
 )
-from .kaldi.config import WakeWordConfig
-from .kaldi.model import PreparedModel
-from .kaldi.train import build_signature, graph_dir_for
+from .prepared_catalog import PreparedProfile
 from .protocol import (
     SAMPLE_CHANNELS,
     SAMPLE_RATE,
@@ -88,10 +93,10 @@ from .verify import (
 )
 
 from .ctc_wake import KALDI_LEAD, PLACE_BEFORE_SECONDS
-from .wake_ratio import OVERRIDABLE
 
 if TYPE_CHECKING:
     from .ctc_wake import CtcWake, Encoded
+    from .wake_ratio import RatioVerdict
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -116,15 +121,19 @@ ENCODINGS_KEPT = 8
 OPINION = "Parakeet second opinion"
 PLACEMENT = "Parakeet boundary placement"
 
+VETOED = "vetoed"
+"""Why a wake word Kaldi accepted was refused: Parakeet's score for it was
+far above its threshold (``ctc_wake.WakeWordCtc.veto``)."""
+
+OVERTURNED_BEFORE_DETECTION = 0.3
+"""The furthest before the detection, in seconds, that speech-to-text starts
+after a refusal the second opinion overturned. Kaldi's end of the phrase is
+then from the alignment it refused, which can end inside the wake word, and
+speech-to-text heard "Abu," before the command. 0.2 s keeps as many
+commands intact but loses more first words (README, "Where the command
+begins")."""
+
 BYTE_RATE = SAMPLE_RATE * SAMPLE_WIDTH
-
-
-def _check_graph_signature(graph_dir: Path, wake: WakeWordConfig) -> None:
-    """Reject stale graph caches before a decoder sees them."""
-    metadata = json.loads((graph_dir / "manifest.json").read_text("utf-8"))
-    if metadata.get("signature") != build_signature(wake):
-        raise ValueError("Prepared graphs do not match the verifier recipe")
-
 
 class KaldiVerifier(Verifier):
     """The vendored decoder, with one decode per configured wake word.
@@ -140,18 +149,42 @@ class KaldiVerifier(Verifier):
         config_path: Path,
         train_dir: Path | None = None,
         split: str = SPLIT_PLACED,
+        edits_dir: Path | None = None,
     ) -> None:
         self.config_path = Path(config_path)
         self.split = split
-        self.config: ServiceConfig = load_config(self.config_path)
+        self.base_config: ServiceConfig = load_config(self.config_path)
+        """The wake words as the file has them, before anyone's edits."""
+        self.edits_dir = Path(edits_dir) if edits_dir is not None else None
+        """Where a person's edits to the wake words (``wake_edits.FILE``) and
+        the graphs built for them (``wake_edits.TRAIN_FOLDER``) are kept:
+        None for none."""
+        self.edits: dict[str, WakeEdit] = (
+            wake_edits.read(self.edits_dir / wake_edits.FILE) if self.edits_dir else {}
+        )
+        self.edit_errors: dict[str, str] = {}
+        """Why a saved edit was not applied, by wake word."""
+        self.config: ServiceConfig = (
+            load_config(self.config_path, kaldi_edits(self.edits), self.edit_errors)
+            if kaldi_edits(self.edits)
+            else self.base_config
+        )
+        for wake_id, error in self.edit_errors.items():
+            _LOGGER.error("Edit of %s not applied: %s", wake_id, error)
         if train_dir is not None:
             # Graphs are cached build output, not configuration: in the app
             # they belong in /data, which survives an update, and not in the
             # image beside the config that named them.
+            self.base_config.train_dir = Path(train_dir)
             self.config.train_dir = Path(train_dir)
-        self._decodes: dict[str, KaldiDecode] = {}
         self._models: dict[str, PreparedModel] = {}
-        self._prepared_lock = asyncio.Lock()
+        self._tools: SpeechTools | None = None
+        self._editing = asyncio.Lock()
+        self._building: set[str] = set()
+        """Wake words whose edit is being built."""
+        self._edit_listeners: list[Callable[[], None]] = []
+        self._decodes: dict[str, KaldiDecode] = {}
+        self._prepared: dict[str, PreparedProfile] = {}
         self._pools: list[ResidentDecoder] = []
         self._shared: list[SharedDecoder] = []
         self._decoding: set[asyncio.Task[VerifyResult]] = set()
@@ -175,20 +208,63 @@ class KaldiVerifier(Verifier):
         return wake is not None and wake.id in self._decodes
 
     async def start(self) -> None:
-        tools = SpeechTools.from_dir(self.config.tools_dir)
-        models = {
+        tools = self._tools = SpeechTools.from_dir(self.config.tools_dir)
+        self._models = {
             model_id: prepare_model(
                 model_id, model_config.directory, self.config.train_dir
             )
             for model_id, model_config in self.config.models.items()
         }
-        self._models = models
 
         graph_dirs: dict[str, Path] = {}
-        for wake_id, wake_word in self.config.wake_words.items():
-            graph_dirs[wake_id] = await train_wake_word(
-                wake_word, models[wake_word.model], self.config.train_dir, tools
-            )
+        for wake_id, wake_word in list(self.config.wake_words.items()):
+            try:
+                graph_dirs[wake_id] = await self._train(wake_word)
+            except Exception as err:  # pylint: disable=broad-except
+                base = self.base_config.wake_words[wake_id]
+                if wake_word is base:
+                    raise
+                # Better the wake word as shipped than none at all.
+                _LOGGER.exception("Edit of %s not applied: its graphs failed", wake_id)
+                self.edit_errors[wake_id] = f"Its graphs could not be built: {err}"
+                _use_wake_word(self.config, base)
+                graph_dirs[wake_id] = await self._train(base)
+
+        self._decodes, self._pools, self._shared = await self._decoders(
+            self.config, graph_dirs, tools
+        )
+
+    async def _train(self, wake_word: WakeWordConfig) -> Path:
+        """Build the graphs for ``wake_word``, or find them built.
+
+        As the file has it, they are the ones the image was built with. As
+        someone edited it, they go under the edits folder, a folder per
+        build: a decoder still running on the graphs the edit replaces is
+        not left reading files rebuilt under it."""
+        assert self._tools is not None
+        model = self._models[wake_word.model]
+        if not self._edited(wake_word):
+            if profile := self._prepared.get(wake_word.id):
+                return profile.graph_dir
+            return await train_wake_word(wake_word, model, self.config.train_dir, self._tools)
+        assert self.edits_dir is not None
+        root = self.edits_dir / wake_edits.TRAIN_FOLDER / build_signature(wake_word)[:16]
+        return await train_wake_word(wake_word, model, root, self._tools)
+
+    def _edited(self, wake_word: WakeWordConfig) -> bool:
+        base = self.base_config.wake_words.get(wake_word.id)
+        if wake_word is base:
+            return False
+        return base is None or build_signature(wake_word) != build_signature(base)
+
+    async def _decoders(
+        self, config: ServiceConfig, graph_dirs: dict[str, Path], tools: SpeechTools
+    ) -> tuple[dict[str, KaldiDecode], list[ResidentDecoder], list[SharedDecoder]]:
+        """Decoders for every wake word of ``config``, started."""
+        models = self._models
+        decodes: dict[str, KaldiDecode] = {}
+        pools: list[ResidentDecoder] = []
+        shared_pools: list[SharedDecoder] = []
 
         # One set of decoders for every wake word, where the models allow it:
         # the acoustic model is nearly all of what a decoder costs resident,
@@ -196,18 +272,18 @@ class KaldiVerifier(Verifier):
         # decoder group (pool.SharedDecoder). Wake words from different
         # models keep their own, since the model is what is being shared.
         shared: dict[str, SharedDecoder] = {}
-        if self.config.resident_decoders:
+        if config.resident_decoders:
             by_model: dict[str, dict[str, Path]] = {}
-            for wake_id, wake_word in self.config.wake_words.items():
+            for wake_id, wake_word in config.wake_words.items():
                 by_model.setdefault(wake_word.model, {})[wake_id] = graph_dirs[
                     wake_id
                 ]
             for model_id, dirs in by_model.items():
                 pool = await maybe_start_shared_decoder(
-                    None, models[model_id], dirs, tools, self.config.decoder
+                    None, models[model_id], dirs, tools, config.decoder
                 )
                 if pool is not None:
-                    self._shared.append(pool)
+                    shared_pools.append(pool)
                     shared.update(dict.fromkeys(dirs, pool))
 
         # Released images can omit the command-line decoder tools. In that
@@ -222,69 +298,90 @@ class KaldiVerifier(Verifier):
                 "nbest-to-ctm",
             )
         )
-        for wake_id, wake_word in self.config.wake_words.items():
+        for wake_id, wake_word in config.wake_words.items():
             model = models[wake_word.model]
             graph_dir = graph_dirs[wake_id]
             pool: object | None = None
             if wake_id in shared:
                 pool = shared[wake_id].view(wake_id)
-            elif self.config.resident_decoders:
+            elif config.resident_decoders:
                 # Without the daemon every decode spawns a Kaldi process
                 # instead, which works and is slower: on one window of
                 # "okay nabu", 42 ms against roughly 200 ms.
                 pool = await maybe_start_decoder(
-                    None, model, graph_dir, tools, self.config.decoder
+                    None, model, graph_dir, tools, config.decoder
                 )
                 if pool is not None:
-                    self._pools.append(pool)
+                    pools.append(pool)
             if pool is None and not subprocess_available:
                 _LOGGER.warning("No available Kaldi decoder for %s", wake_id)
                 continue
-            self._decodes[wake_id] = KaldiDecode(
-                wake_word, model, graph_dir, tools, pool, self.config.decoder
+            decodes[wake_id] = KaldiDecode(
+                wake_word, model, graph_dir, tools, pool, config.decoder
             )
             if pool is None:
                 # Finding the executables does not establish that they can
                 # decode these graphs. A normal rejection on silence is fine.
-                probe = await self._decode_window(wake_id, bytes(ms_to_bytes(1000)))
+                probe = await self._run_decoder(decodes[wake_id], bytes(ms_to_bytes(1000)))
                 if probe.error is not None:
-                    del self._decodes[wake_id]
+                    del decodes[wake_id]
                     _LOGGER.warning("Kaldi subprocess decoder unavailable for %s", wake_id)
                     continue
             _LOGGER.debug("Ready to verify %s", wake_id)
+        return decodes, pools, shared_pools
 
-    async def add_prepared(self, config: ServiceConfig, wake_id: str) -> None:
-        """Start a prebuilt decoder while leaving the existing pools running."""
-        async with self._prepared_lock:
-            if wake_id in self.config.wake_words:
-                raise ValueError(f"Wake word {wake_id!r} already exists")
-            wake = config.wake_words[wake_id]
-            active_model = self.config.models.get(wake.model)
-            if active_model is None or active_model != config.models[wake.model]:
-                raise ValueError("Prepared graphs need the running acoustic model")
-            if any(self.config.resolve(alias) is not None for alias in wake.names):
-                raise ValueError("Prepared wake word overlaps an existing alias")
-            if (
-                self.config.resolve(wake.phrase_text) is not None
-                or config.resolve(wake.phrase_text) is not wake
+    async def add_prepared(self, profile: PreparedProfile) -> None:
+        """Publish a profile to the editor and verifier together, after startup."""
+        async with self._editing:
+            assert self._tools is not None
+            base = profile.wake
+            wake_id = base.id
+            if wake_id in self.config.wake_words or any(
+                self.config.resolve(name) for name in (*base.names, base.phrase_text)
             ):
-                raise ValueError("The spoken phrase must route to the new decoder")
-            graph_dir = graph_dir_for(config.train_dir, wake.model, wake_id)
-            await asyncio.to_thread(_check_graph_signature, graph_dir, wake)
-            tools = SpeechTools.from_dir(self.config.tools_dir)
-            model = self._models[wake.model]
-            pool = await maybe_start_decoder(
-                None, model, graph_dir, tools, self.config.decoder
+                raise ValueError("Prepared wake word overlaps an existing ID or alias")
+            errors: dict[str, str] = {}
+            wake = await asyncio.to_thread(profile.edited, kaldi_edits(self.edits), errors)
+            graph_dir = profile.graph_dir
+            if build_signature(wake) != build_signature(base):
+                try:
+                    graph_dir = await self._train(wake)
+                except Exception as err:
+                    # As at startup, keep the original available if a saved edit fails.
+                    errors[wake_id] = f"Its graphs could not be built: {err}"
+                    wake = base
+            candidate = replace(self.config, wake_words={wake_id: wake})
+            decodes, pools, shared = await self._decoders(
+                candidate, {wake_id: graph_dir}, self._tools
             )
-            if pool is None:
+            if wake_id not in decodes:
+                await _stop_all(pools, shared)
                 raise ValueError(f"Could not start a prepared decoder for {wake_id}")
 
-            self._pools.append(pool)
-            self._decodes[wake_id] = KaldiDecode(
-                wake, model, graph_dir, tools, pool, self.config.decoder
-            )
-            self.config.wake_words[wake_id] = wake
-            self.config.by_name.update(dict.fromkeys(wake.names, wake))
+            self._prepared[wake_id] = profile
+            self._pools.extend(pools)
+            self._shared.extend(shared)
+            self._decodes.update(decodes)
+            self.edit_errors.update(errors)
+            if self.config is self.base_config and wake is not base:
+                self.config = replace(
+                    self.config,
+                    wake_words=dict(self.config.wake_words),
+                    by_name=dict(self.config.by_name),
+                )
+            _add_wake_word(self.base_config, base)
+            if self.config is not self.base_config:
+                _add_wake_word(self.config, wake)
+            self._edits_changed()
+
+    def _config_with_edits(
+        self, edits: dict[str, WakeEdit], errors: dict[str, str]
+    ) -> ServiceConfig:
+        changes = kaldi_edits(edits)
+        config = load_config(self.config_path, changes, errors)
+        for profile in self._prepared.values():
+            _add_wake_word(config, profile.edited(changes, errors))
+        return config
 
     async def stop(self) -> None:
         pools, self._pools = self._pools, []
@@ -293,6 +390,161 @@ class KaldiVerifier(Verifier):
         await asyncio.gather(
             *(pool.stop() for pool in (*pools, *shared)), return_exceptions=True
         )
+
+    # -- Edits from the page ------------------------------------------------
+
+    @property
+    def editable(self) -> bool:
+        """Whether wake words can be edited here: somewhere to keep the
+        edits, and the tools to build their graphs with."""
+        return (
+            self.edits_dir is not None
+            and self._tools is not None
+            and self._tools.can_build_graphs()
+        )
+
+    def building(self, wake_id: str) -> bool:
+        return wake_id in self._building
+
+    def subscribe_edits(self, listener: Callable[[], None]) -> Callable[[], None]:
+        """Call ``listener()`` whenever an edit starts building or is in."""
+        self._edit_listeners.append(listener)
+
+        def unsubscribe() -> None:
+            if listener in self._edit_listeners:
+                self._edit_listeners.remove(listener)
+
+        return unsubscribe
+
+    def _edits_changed(self) -> None:
+        for listener in list(self._edit_listeners):
+            listener()
+
+    async def apply_edit(self, wake_id: str, edit: WakeEdit | None) -> None:
+        """Verify ``wake_id`` with ``edit`` from now on (None, or an empty
+        edit: as the file has it), and keep it for the next start.
+
+        The wake word's graphs are built, and a decoder started on them,
+        while the current one goes on verifying; the change is made only
+        once that has worked, and only then saved. An edit of Parakeet's
+        words alone builds no graphs of Kaldi's. A ``ConfigError`` says
+        what in the edit cannot be.
+        """
+        if wake_id not in self.base_config.wake_words:
+            raise KeyError(wake_id)
+        if not self.editable:
+            raise RuntimeError("wake words cannot be edited in this install")
+        assert self.edits_dir is not None and self._tools is not None
+
+        async with self._editing:
+            edits = dict(self.edits)
+            if edit is None or edit.empty:
+                edits.pop(wake_id, None)
+            else:
+                edits[wake_id] = edit
+            errors: dict[str, str] = {}
+            config = await asyncio.to_thread(
+                self._config_with_edits, edits, errors
+            )
+            if wake_id in errors:
+                raise ConfigError(errors[wake_id])
+            config.train_dir = self.config.train_dir
+
+            if self._same_graphs(config):
+                self._building.add(wake_id)
+                self._edits_changed()
+                try:
+                    await asyncio.to_thread(
+                        wake_edits.write, self.edits_dir / wake_edits.FILE, edits
+                    )
+                    self.edits = edits
+                    self.edit_errors = errors
+                    await asyncio.to_thread(self._sync_ctc)
+                finally:
+                    self._building.discard(wake_id)
+                _LOGGER.info(
+                    "%s %s", wake_id, "edited" if wake_id in edits else "back as shipped"
+                )
+                self._edits_changed()
+                return
+
+            self._building.add(wake_id)
+            self._edits_changed()
+            try:
+                graph_dirs = {}
+                for other_id, wake_word in config.wake_words.items():
+                    graph_dirs[other_id] = await self._train(wake_word)
+                decodes, pools, shared = await self._decoders(config, graph_dirs, self._tools)
+                missing = (self._decodes.keys() | {wake_id}) - decodes.keys()
+                if missing:
+                    await _stop_all(pools, shared)
+                    raise RuntimeError(f"no decoder could be started for {sorted(missing)}")
+                try:
+                    await asyncio.to_thread(
+                        wake_edits.write, self.edits_dir / wake_edits.FILE, edits
+                    )
+                except BaseException:
+                    await _stop_all(pools, shared)
+                    raise
+            finally:
+                self._building.discard(wake_id)
+
+            old_pools, old_shared = self._pools, self._shared
+            in_flight = set(self._decoding)
+            self.config = config
+            self._decodes, self._pools, self._shared = decodes, pools, shared
+            self.edits = edits
+            self.edit_errors = errors
+            # What the old graphs decided is not what these would.
+            self._decoded.clear()
+            self._in_flight.clear()
+            await asyncio.to_thread(self._sync_ctc)
+            _LOGGER.info(
+                "%s %s", wake_id, "edited" if wake_id in edits else "back as shipped"
+            )
+            self._edits_changed()
+
+        # The old decoders finish what they were given first: a resident
+        # decoder stopped halfway through a request leaves it unanswered.
+        if in_flight:
+            await asyncio.wait(in_flight, timeout=30)
+        await _stop_all(old_pools, old_shared)
+        await asyncio.to_thread(self._clean_edited_graphs, set(graph_dirs.values()))
+
+    def _clean_edited_graphs(self, in_use: set[Path]) -> None:
+        """Remove the builds of edits no wake word uses any more."""
+        if self.edits_dir is None:
+            return
+        root = self.edits_dir / wake_edits.TRAIN_FOLDER
+        if not root.is_dir():
+            return
+        keep = {
+            path.resolve().relative_to(root.resolve()).parts[0]
+            for path in in_use
+            if path.resolve().is_relative_to(root.resolve())
+        }
+        for build in root.iterdir():
+            if build.name not in keep:
+                shutil.rmtree(build, ignore_errors=True)
+
+    def _same_graphs(self, config: ServiceConfig) -> bool:
+        """Whether ``config`` builds every wake word's graphs as the
+        running one does."""
+        running = self.config.wake_words
+        return set(config.wake_words) == set(running) and all(
+            build_signature(wake_word) == build_signature(running[wake_id])
+            for wake_id, wake_word in config.wake_words.items()
+        )
+
+    def _sync_ctc(self, ctc: CtcWake | None = None) -> None:
+        """Parakeet's spellings and rivals for every wake word, as people
+        edited them. Blocking: a changed wake word's graphs are rebuilt."""
+        ctc = ctc or self.ctc
+        if ctc is None:
+            return
+        for wake_id in self.base_config.wake_words:
+            edit = self.edits.get(wake_id) or WakeEdit()
+            ctc.edit(wake_id, edit.spellings, edit.rivals)
 
     async def verify(
         self, request: VerifyRequest, pcm: bytes, final: bool
@@ -368,30 +620,57 @@ class KaldiVerifier(Verifier):
                 if (retry.error is None) and (retry.accepted or (retry.split is not None)):
                     result, offset = retry, start + tail
 
+        # The window the encoder started on, unless the retry moved it.
+        window_end = offset + (end - start)
+        sensitivity = self.sensitivity_for(wake_id)
         second_opinion = (
-            ctc is not None and (not result.accepted) and result.rejected_by in OVERRIDABLE
+            ctc is not None
+            and (not result.accepted)
+            and result.rejected_by in ctc.overrides(wake_id)
         )
+
+        # An acceptance can still be refused, and that is known before any
+        # waiting for the audio placement needs, so a refusal is not held up.
+        veto: RatioVerdict | None = None
+        if ctc is not None and result.accepted and ctc.vetoes(wake_id):
+            if opinion_pcm := self._opinion_pcm(pcm, window_end):
+                veto = await ctc.veto(
+                    wake_id,
+                    result.confusable_margin,
+                    await asyncio.shield(self._encode(ctc, OPINION, opinion_pcm)),
+                    sensitivity,
+                )
+        vetoed = veto is not None and veto.overturned
+
         placing = (
             ctc is not None
             and self.split == SPLIT_PLACED
             and result.split is not None
-            and (result.accepted or second_opinion)
+            and ((result.accepted and not vetoed) or second_opinion)
         )
         if placing and len(pcm) < end + tail and not final:
             # Placement hears past the detection, as far as the retry does.
             return MoreAudio(ms=TAIL_MS - bytes_to_ms(len(pcm) - end))
 
         verdict = self._verdict(result, offset)
+        if veto is not None:
+            verdict.detail["second_opinion"] = {
+                "vetoed": vetoed,
+                "score": veto.score,
+                "rival": veto.rival,
+                "rival_margin": veto.rival_margin,
+            }
+            if vetoed:
+                verdict = replace(verdict, accepted=False, reason=VETOED)
         if second_opinion:
             assert ctc is not None
-            # The window the encoder started on, unless the retry moved it.
-            window_end = offset + (end - start)
             opinion_pcm = self._opinion_pcm(pcm, window_end)
             opinion = (
                 await ctc.second_opinion(
                     wake_id,
                     result.rejected_by,
                     await asyncio.shield(self._encode(ctc, OPINION, opinion_pcm)),
+                    sensitivity,
                 )
                 if opinion_pcm
                 else None
@@ -405,7 +684,10 @@ class KaldiVerifier(Verifier):
                 }
                 if opinion.overturned:
                     verdict = replace(
-                        verdict, accepted=True, reason=f"overturned_{result.rejected_by}"
+                        verdict,
+                        accepted=True,
+                        reason=f"overturned_{result.rejected_by}",
+                        confusable=None,
                     )
         if verdict.accepted and result.split is not None:
             verdict = await self._boundary(verdict, wake_id, result, offset, pcm, end, ctc)
@@ -440,18 +722,30 @@ class KaldiVerifier(Verifier):
         end: int,
         ctc: CtcWake | None,
     ) -> Verdict:
-        """Where speech-to-text should start, for an accepted wake word.
-        ``end`` is the detection, in bytes into ``pcm``."""
+        """Where speech-to-text should start, for an accepted wake word:
+        where Parakeet places the end of the phrase, never before Kaldi's end
+        of it, and for a refusal that was overturned never more than
+        ``OVERTURNED_BEFORE_DETECTION`` before the detection. ``end`` is the
+        detection, in bytes into ``pcm``."""
         if self.split == SPLIT_NONE:
             return verdict
         assert result.split is not None
         offset_s = bytes_to_ms(offset) / 1000
         kaldi_end = offset_s + result.split
+        # Kaldi refused it: its end is from an alignment it did not believe.
+        earliest = (
+            0.0
+            if result.accepted
+            else bytes_to_ms(end) / 1000 - OVERTURNED_BEFORE_DETECTION
+        )
         if self.split == SPLIT_KALDI:
-            return replace(verdict, wake_word_audio_ms=round(kaldi_end * 1000))
+            return replace(verdict, wake_word_audio_ms=round(max(kaldi_end, earliest) * 1000))
         if ctc is None:
             # The CTC head is not there yet (or knows no such wake word).
-            return replace(verdict, wake_word_audio_ms=round((kaldi_end + KALDI_LEAD) * 1000))
+            return replace(
+                verdict,
+                wake_word_audio_ms=round(max(kaldi_end + KALDI_LEAD, earliest) * 1000),
+            )
 
         placement_pcm = self._placement_pcm(pcm, end)
         encoded = await asyncio.shield(self._encode(ctc, PLACEMENT, placement_pcm))
@@ -460,17 +754,32 @@ class KaldiVerifier(Verifier):
         )
         verdict.detail["placed_ms"] = round(placed * 1000)
         verdict.detail["placed_as"] = spelled
-        return replace(verdict, wake_word_audio_ms=round(placed * 1000))
+        return replace(verdict, wake_word_audio_ms=round(max(placed, earliest) * 1000))
 
     def attach_ctc(self, ctc: CtcWake) -> None:
+        """Verify with Parakeet as well from now on. Blocking: edited wake
+        words' graphs are built first, so that none is judged with words a
+        person changed; then again for an edit saved meanwhile."""
+        self._sync_ctc(ctc)
         self.ctc = ctc
+        self._sync_ctc()
+
+    def judged_at(
+        self, wake_id: str, detail: dict[str, Any], sensitivity: str
+    ) -> bool | None:
+        if self.ctc is None:
+            return None
+        return self.ctc.judged_at(wake_id, detail, sensitivity)
 
     def describe(self) -> dict[str, Any]:
         return {
             "name": "kaldi",
+            "edited": sorted(self.edits),
             "split": self.split,
             # Parakeet arrives a while after startup, once downloaded.
             "second_opinion": self.ctc is not None,
+            "sensitivity": self.sensitivity,
+            "wake_word_sensitivity": self.wake_word_sensitivity,
             "max_window_seconds": self.config.max_window_seconds,
         }
 
@@ -500,6 +809,9 @@ class KaldiVerifier(Verifier):
         return result
 
     async def _decode_window(self, wake_id: str, window: bytes) -> VerifyResult:
+        return await self._run_decoder(self._decodes[wake_id], window)
+
+    async def _run_decoder(self, decoder: KaldiDecode, window: bytes) -> VerifyResult:
         # The decoder reads a WAV file, not a buffer.
         with tempfile.NamedTemporaryFile(suffix=".wav") as temp:
             with wave.open(temp.name, "wb") as wav_file:
@@ -507,7 +819,7 @@ class KaldiVerifier(Verifier):
                 wav_file.setsampwidth(SAMPLE_WIDTH)
                 wav_file.setframerate(SAMPLE_RATE)
                 wav_file.writeframes(window)
-            return await self._decodes[wake_id].verify(Path(temp.name))
+            return await decoder.verify(Path(temp.name))
 
     def _background(self, coro) -> asyncio.Task:
         """``coro`` as a task the verifier keeps hold of, so that one it
@@ -593,6 +905,23 @@ class KaldiVerifier(Verifier):
             else None,
             detail=detail,
         )
+
+
+def _add_wake_word(config: ServiceConfig, wake: WakeWordConfig) -> None:
+    config.wake_words[wake.id] = wake
+    config.by_name.update(dict.fromkeys(wake.names, wake))
+
+
+def _use_wake_word(config: ServiceConfig, wake_word: WakeWordConfig) -> None:
+    """Put ``wake_word`` in ``config`` in place of the one with its id."""
+    config.wake_words[wake_word.id] = wake_word
+    for name, known in list(config.by_name.items()):
+        if known.id == wake_word.id:
+            config.by_name[name] = wake_word
+
+
+async def _stop_all(pools: list[ResidentDecoder], shared: list[SharedDecoder]) -> None:
+    await asyncio.gather(*(pool.stop() for pool in (*pools, *shared)), return_exceptions=True)
 
 
 def _retrieve(task: asyncio.Task) -> None:

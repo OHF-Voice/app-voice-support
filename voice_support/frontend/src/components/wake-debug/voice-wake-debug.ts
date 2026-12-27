@@ -1,7 +1,7 @@
 /**
- * Debug mode for wake word verification: the switch that keeps wake words,
- * what has been kept so far, and the list to listen to and tag them in.
- * Downloads are links the browser follows itself.
+ * The Debug page: debug mode for wake word verification. The switch that
+ * keeps wake words, what has been kept so far, and the list to listen to
+ * and tag them in. Downloads are links the browser follows itself.
  */
 import { consume } from "@lit/context";
 import { mdiDeleteSweepOutline, mdiDownload } from "@mdi/js";
@@ -49,6 +49,7 @@ import { Player } from "./player.js";
 
 import "../confirm-dialog.js";
 import "./voice-recording-row.js";
+import "./voice-sensitivity-suggestion.js";
 
 registerMdiIcons({
   "delete-sweep-outline": mdiDeleteSweepOutline,
@@ -502,6 +503,7 @@ export class VoiceWakeDebug extends LitElement {
     const wakeWords = this._wakeWords(view);
     return html`
       ${this._settings(view, tagged)}
+      <voice-sensitivity-suggestion></voice-sensitivity-suggestion>
       ${
         view.recordings.length > 0
           ? html`${this._counts(wakeWords)} ${this._filterBar(view)}`

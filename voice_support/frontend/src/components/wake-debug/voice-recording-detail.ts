@@ -26,6 +26,7 @@ import { voiceStyles } from "../../styles/shared.js";
 import {
   formatFull,
   heardState,
+  isSensitivity,
   reasonText,
   satelliteLabel,
   score,
@@ -217,13 +218,23 @@ export class VoiceRecordingDetail extends LitElement {
         }`,
       ]);
     }
+    // On a rejection, whether it overturned it; on an acceptance (a wake
+    // word it can veto), whether it rejected it after all.
     const opinion = detail.second_opinion as
-      { overturned?: boolean; score?: number } | undefined;
+      { overturned?: boolean; vetoed?: boolean; score?: number } | undefined;
     if (opinion && typeof opinion === "object") {
+      const verdict =
+        typeof opinion.vetoed === "boolean"
+          ? opinion.vetoed
+            ? "detail.vetoed"
+            : "detail.agreed"
+          : opinion.overturned
+            ? "detail.overturned"
+            : "detail.upheld";
       facts.push([
         l("detail.second_opinion"),
         l("detail.second_opinion_value", {
-          verdict: l(opinion.overturned ? "detail.overturned" : "detail.upheld"),
+          verdict: l(verdict),
           score: score(opinion.score),
         }),
       ]);
@@ -288,6 +299,13 @@ export class VoiceRecordingDetail extends LitElement {
                   ? "detail.second_opinion_ready"
                   : "detail.second_opinion_loading"
               )}`
+            : nothing
+        }${
+          isSensitivity(verifier.sensitivity)
+            ? html` ·
+              ${l("detail.verifier_sensitivity", {
+                sensitivity: l(`sensitivity.${verifier.sensitivity}`),
+              })}`
             : nothing
         }`,
       ]);

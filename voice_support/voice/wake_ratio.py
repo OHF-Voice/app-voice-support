@@ -10,8 +10,12 @@ Parakeet has no word "nabu" and prefers "okay now" for most real wake words.
 
 Its `last` and `prefix` tests are a different question -- is this the wake word
 or is it just speech -- and there the command model is strong where Kaldi is
-weakest. So this is a second accept path for `last` and `prefix` rejections
-only. A `confusable` rejection stands.
+weakest. So this is a second accept path for `last` and `prefix` rejections.
+Here, unlike in voice-incubator, a wake word may also let it overturn
+`confusable` ones (``ctc_wake.WakeWordCtc.overrides``): with three
+pronunciations of "nabu" in Kaldi's lexicon, the confusables a real "okay nabu"
+still loses to are mostly "now", "namu" and "nabo", and the score, with its
+rivals, keeps the near misses out as well as it does on `last` (ctc_wake.py).
 
 The score is the per-frame log-probability the window gives up when it is
 explained as "okay nabu" (blank before and after) instead of as a loop over the
@@ -62,7 +66,8 @@ import numpy as np
 
 _LOGGER = logging.getLogger(__name__)
 
-# Rejections this is allowed to overturn. `confusable` is deliberately absent.
+# Rejections this is allowed to overturn, unless a wake word says otherwise
+# (ctc_wake.WakeWordCtc.overrides).
 OVERRIDABLE = frozenset({"last", "prefix"})
 
 # Per-frame nats. At or below this the rejection is overturned.
@@ -260,24 +265,40 @@ class WakeRatio:
         """The same score from ``[T, V]`` log-probabilities already computed."""
         return self.judge_log_probs(log_probs, rivals=False).score
 
-    def judge_log_probs(self, log_probs: np.ndarray, rivals: bool = True) -> RatioVerdict:
-        """Score, closest rival and verdict from ``[T, V]`` log-probabilities."""
+    def judge_log_probs(
+        self, log_probs: np.ndarray, rivals: bool = True, threshold: float | None = None
+    ) -> RatioVerdict:
+        """Score, closest rival and verdict from ``[T, V]`` log-probabilities,
+        at ``threshold`` instead of this ratio's own when one is given."""
         if not self.available or len(log_probs) == 0:
             return RatioVerdict(False)
+        limit = self.threshold if threshold is None else threshold
         over_blank = gain_over_blank(log_probs, self._model.vocab)
         frames = over_blank.shape[0]
         wake = phrase_gain(self._wake, over_blank)
         if not np.isfinite(wake):
             return RatioVerdict(False)  # too short to hold the phrase
         score = (loop_gain(self._filler, over_blank) - wake) / frames
-        verdict = RatioVerdict(score <= self.threshold, score, kept_by=None if score <= self.threshold else "score")
+        rival, rival_margin = None, None
         if rivals and self._rivals is not None:
             rival, gain = best_phrase(self._rivals, over_blank)
             if np.isfinite(gain):
-                verdict.rival, verdict.rival_margin = rival, (gain - wake) / frames
-                if verdict.overturned and verdict.rival_margin > self.rival_margin:
-                    verdict.overturned, verdict.kept_by = False, "rival"
-        return verdict
+                rival_margin = (gain - wake) / frames
+            else:
+                rival = None
+        kept_by = self.kept_by(score, rival_margin, limit)
+        return RatioVerdict(kept_by is None, score, rival, rival_margin, kept_by)
+
+    def kept_by(self, score: float, rival_margin: float | None, limit: float) -> str | None:
+        """What keeps a rejection with this score and rival margin, at
+        ``limit``: ``score``, ``rival``, or None when it is overturned. The
+        whole of the rule, so that a verdict kept with its score can be
+        judged again at another limit (``ctc_wake.CtcWake.judged_at``)."""
+        if score > limit:
+            return "score"
+        if rival_margin is not None and rival_margin > self.rival_margin:
+            return "rival"
+        return None
 
     def judge(self, rejected_by: str | None, pcm: bytes) -> RatioVerdict:
         """The second opinion on a rejection: whether it is overturned, the

@@ -1,7 +1,9 @@
 """Run the app.
 
-There is nothing to configure: the port is fixed, the verifier is whichever
-one finds its models, and what Home Assistant needs to know it asks for.
+There is nothing to configure here: the port is fixed, the verifier is
+whichever one finds its models, and what Home Assistant needs to know it asks
+for. The one choice left to a person, the sensitivity, is made on the app's
+page (``settings.py``).
 """
 
 from __future__ import annotations
@@ -10,6 +12,7 @@ import argparse
 import asyncio
 import logging
 import os
+import tempfile
 import time
 from pathlib import Path
 
@@ -22,10 +25,12 @@ os.environ.setdefault("ORT_DISABLE_TELEMETRY", "1")
 
 from aiohttp import web
 
-from . import NAME, __version__, cpu, vad
+from . import NAME, __version__, cpu, vad, wake_edits
 from .downloads import default_models_dir, ensure_model
 from .mdns import Advertiser
 from .server import build_app
+from .settings import FILE as SETTINGS_FILE
+from .settings import Settings
 from .verify import SPLIT_PLACED, SPLITS, Verifier, load_verifier
 from .wake_debug import FOLDER as WAKE_DEBUG_FOLDER
 from .wake_debug import WakeDebug
@@ -44,6 +49,32 @@ def _default_data_dir() -> Path:
     """The Supervisor's ``/data``, which survives updates."""
     data = Path("/data")
     return data if data.is_dir() else _DIR / "var"
+
+
+def _ensure_temp_dir(data_dir: Path) -> None:
+    """Every decode goes through a temporary WAV file. On a read-only root
+    with nothing mounted at /tmp there is nowhere for it, so the data
+    directory, which has to be writable anyway, lends a folder."""
+    try:
+        tempfile.gettempdir()
+        return
+    except FileNotFoundError:
+        pass
+    folder = data_dir / "tmp"
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryFile(dir=folder):
+            pass
+    except OSError as err:
+        _LOGGER.error(
+            "No writable temporary folder, and none in %s either (%s): wake words"
+            " cannot be checked. Mount a tmpfs at /tmp.",
+            data_dir,
+            err,
+        )
+        return
+    tempfile.tempdir = str(folder)
+    _LOGGER.warning("No writable temporary folder; using %s", folder)
 
 
 def _frontend_dir() -> Path | None:
@@ -129,6 +160,16 @@ def main() -> None:
             " ingress proxy)"
         ),
     )
+    parser.add_argument(
+        "--pause-seconds",
+        type=float,
+        default=1.5,
+        help=(
+            "Tell Home Assistant the app is waiting for the command when"
+            " nobody has spoken this long after an accepted wake word, so that"
+            " it can ask for it (default: 1.5; 0 never tells it)"
+        ),
+    )
     parser.add_argument("--debug", action="store_true")
     parser.add_argument(
         "--prepared-wake-dir",
@@ -155,10 +196,14 @@ def main() -> None:
 
 
 async def _run(args: argparse.Namespace) -> None:
+    data_dir = Path(args.data_dir) if args.data_dir else _default_data_dir()
+    _ensure_temp_dir(data_dir)
     verifier = load_verifier(
         Path(args.wake_config) if args.wake_config else None,
         Path(args.train_dir) if args.train_dir else None,
         split=args.split,
+        # The image's graphs are built as wake.yaml has them, never edited.
+        edits_dir=None if args.build_graphs else data_dir,
     )
     try:
         await verifier.start()
@@ -184,8 +229,9 @@ async def _run(args: argparse.Namespace) -> None:
     vad.preload()
     _LOGGER.debug("Detectors ready in %.0f ms", (time.monotonic() - began) * 1000)
 
-    data_dir = Path(args.data_dir) if args.data_dir else _default_data_dir()
     wake_config = Path(args.wake_config) if args.wake_config else None
+    settings = Settings(data_dir / SETTINGS_FILE, verifier)
+    await asyncio.to_thread(settings.load)
 
     def about() -> dict:
         return {
@@ -198,7 +244,11 @@ async def _run(args: argparse.Namespace) -> None:
     wake_debug = WakeDebug(
         data_dir / WAKE_DEBUG_FOLDER,
         about=about,
-        config_files=[wake_config] if wake_config is not None else [],
+        # With a person's edits to it, from the Settings page, when there
+        # are any: the recordings were checked with both.
+        config_files=(
+            [wake_config, data_dir / wake_edits.FILE] if wake_config is not None else []
+        ),
     )
     await asyncio.to_thread(wake_debug.load)
 
@@ -217,6 +267,7 @@ async def _run(args: argparse.Namespace) -> None:
         NAME,
         __version__,
         wake_debug=wake_debug,
+        pause_seconds=args.pause_seconds if args.pause_seconds > 0 else None,
         prepared_catalog=catalog.loaded_digests if catalog is not None else None,
     )
     runner = web.AppRunner(app, access_log=None)
@@ -233,7 +284,14 @@ async def _run(args: argparse.Namespace) -> None:
         if frontend is None:
             _LOGGER.warning("The page is not built (%s)", _FRONTEND)
         ui_runner = web.AppRunner(
-            build_ui_app(wake_debug, frontend, __version__, args.ui_trusted_proxy),
+            build_ui_app(
+                wake_debug,
+                frontend,
+                __version__,
+                args.ui_trusted_proxy,
+                settings=settings,
+                wake_editor=_wake_editor(verifier),
+            ),
             access_log=None,
         )
         await ui_runner.setup()
@@ -268,6 +326,18 @@ async def _run(args: argparse.Namespace) -> None:
         await verifier.stop()
 
 
+def _wake_editor(verifier: Verifier):
+    """The page's wake word editor, for a verifier that has wake words to
+    edit."""
+    from .wake_kaldi import KaldiVerifier
+
+    if not isinstance(verifier, KaldiVerifier) or not verifier.wake_words:
+        return None
+    from .wake_editor import WakeEditor
+
+    return WakeEditor(verifier)
+
+
 async def _attach_ctc(verifier: Verifier, models_dir: Path) -> None:
     """Download Parakeet's CTC model if it is not there, and hand it over."""
     folder = await ensure_model(models_dir)
@@ -281,7 +351,8 @@ async def _attach_ctc(verifier: Verifier, models_dir: Path) -> None:
     except Exception:  # pylint: disable=broad-except
         _LOGGER.exception("Cannot load %s; verifying with Kaldi alone", folder)
         return
-    verifier.attach_ctc(ctc)
+    # Edited wake words' graphs are built as it is attached.
+    await asyncio.to_thread(verifier.attach_ctc, ctc)
     _LOGGER.info(
         "Second opinion and placement ready (%.1f s)", time.monotonic() - began
     )

@@ -1,6 +1,7 @@
-"""The app's page and its websocket, on the ingress port: debug mode for
-wake word verification (``wake_debug.py``) -- turning it on, listening to and
-tagging what it kept, and downloading it.
+"""The app's page and its websocket, on the ingress port. The page has two:
+Settings, the verifier's sensitivity (``settings.py``), and Debug, debug mode
+for wake word verification (``wake_debug.py``) -- turning it on, listening
+to and tagging what it kept, and downloading it.
 
 Under the Supervisor the page is only ever reached through Home Assistant's
 ingress, which has logged the person in, lets only administrators open it,
@@ -25,11 +26,15 @@ import json
 import logging
 from collections.abc import Awaitable, Callable
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from aiohttp import WSMsgType, web
 
-from ..wake_debug import WakeDebug, WakeDebugError
+from ..settings import Settings
+from ..wake_debug import WakeDebug, WakeDebugError, suggest_sensitivity
+
+if TYPE_CHECKING:
+    from ..wake_editor import WakeEditor
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -45,6 +50,8 @@ ARCHIVE_CHUNK_BYTES = 256 * 1024
 """The archive goes out in pieces this big, written as it is made."""
 
 WAKE_DEBUG: web.AppKey[WakeDebug] = web.AppKey("wake_debug", WakeDebug)
+SETTINGS: web.AppKey[Settings | None] = web.AppKey("settings")
+WAKE_EDITOR: web.AppKey[WakeEditor | None] = web.AppKey("wake_editor")
 FRONTEND: web.AppKey[Path | None] = web.AppKey("frontend")
 VERSION: web.AppKey[str] = web.AppKey("version", str)
 
@@ -56,11 +63,17 @@ def build_ui_app(
     frontend_dir: Path | None,
     version: str,
     trusted_proxy: str | None = None,
+    settings: Settings | None = None,
+    wake_editor: WakeEditor | None = None,
 ) -> web.Application:
-    """The page's application. With ``trusted_proxy``, only it is let in."""
+    """The page's application. With ``trusted_proxy``, only it is let in.
+    Without ``settings``, the page has none to show; without
+    ``wake_editor``, no wake words to edit."""
     middlewares = [] if trusted_proxy is None else [_only_from(trusted_proxy)]
     app = web.Application(middlewares=middlewares)
     app[WAKE_DEBUG] = wake_debug
+    app[SETTINGS] = settings
+    app[WAKE_EDITOR] = wake_editor
     app[FRONTEND] = frontend_dir
     app[VERSION] = version
     app.add_routes(
@@ -116,7 +129,8 @@ async def _file(request: web.Request) -> web.StreamResponse:
     root = folder.resolve()
     path = (root / request.match_info["path"]).resolve()
     if (root not in path.parents) or not path.is_file():
-        # No routes in the page: anything that is not a file is the page.
+        # The page's own paths (/settings, /debug) and anything else that
+        # is not a file are the page, which works out which it is.
         if "." in Path(request.match_info["path"]).name:
             raise web.HTTPNotFound()
         return await _index(request)
@@ -263,7 +277,9 @@ async def _websocket(request: web.Request) -> web.WebSocketResponse:
             if name == "subscribe":
                 if unsubscribe is not None:
                     unsubscribe()
-                unsubscribe = _subscribe(app[WAKE_DEBUG], outbox, message_id)
+                unsubscribe = _subscribe(
+                    app[WAKE_DEBUG], app[SETTINGS], outbox, message_id, app[WAKE_EDITOR]
+                )
                 continue
 
             handler = COMMANDS.get(name)
@@ -284,17 +300,39 @@ async def _websocket(request: web.Request) -> web.WebSocketResponse:
 
 
 def _subscribe(
-    wake_debug: WakeDebug, outbox: asyncio.Queue[dict[str, Any]], message_id: str
+    wake_debug: WakeDebug,
+    settings: Settings | None,
+    outbox: asyncio.Queue[dict[str, Any]],
+    message_id: str,
+    wake_editor: WakeEditor | None = None,
 ) -> Callable[[], None]:
-    def push(event: str, data: Any) -> None:
-        outbox.put_nowait(
-            {"message_id": message_id, "event": f"wake_debug/{event}", "data": data}
-        )
+    def pusher(prefix: str) -> Callable[[str, Any], None]:
+        def push(event: str, data: Any) -> None:
+            outbox.put_nowait(
+                {"message_id": message_id, "event": f"{prefix}/{event}", "data": data}
+            )
+
+        return push
 
     outbox.put_nowait({"message_id": message_id, "result": {"subscribed": True}})
-    push("state", wake_debug.state())
-    push("recordings", wake_debug.recordings())
-    return wake_debug.subscribe(push)
+    push_debug = pusher("wake_debug")
+    push_debug("state", wake_debug.state())
+    push_debug("recordings", wake_debug.recordings())
+    unsubscribes = [wake_debug.subscribe(push_debug)]
+    if settings is not None:
+        push_settings = pusher("settings")
+        push_settings("state", settings.state())
+        unsubscribes.append(settings.subscribe(push_settings))
+    if wake_editor is not None:
+        push_wake_words = pusher("wake_words")
+        push_wake_words("state", wake_editor.state())
+        unsubscribes.append(wake_editor.subscribe(push_wake_words))
+
+    def unsubscribe() -> None:
+        for each in unsubscribes:
+            each()
+
+    return unsubscribe
 
 
 async def _answer(
@@ -369,10 +407,73 @@ async def _clear(app: web.Application, args: dict[str, Any]) -> list[str]:
     return await app[WAKE_DEBUG].clear()
 
 
+async def _suggest(app: web.Application, args: dict[str, Any]) -> list[dict[str, Any]]:
+    """Per wake word, what its tagged recordings would have come to at each
+    sensitivity, and the one to use (``wake_debug.suggest_sensitivity``)."""
+    settings = app[SETTINGS]
+    if settings is None:
+        raise KeyError("this app has no settings")
+    return suggest_sensitivity(
+        app[WAKE_DEBUG].recordings(tagged_only=True), settings.verifier
+    )
+
+
+async def _sensitivity(app: web.Application, args: dict[str, Any]) -> dict[str, Any]:
+    """The app's sensitivity; with ``wake_word``, that wake word's own, where
+    a null sensitivity gives it the app's again."""
+    settings = app[SETTINGS]
+    if settings is None:
+        raise KeyError("this app has no settings")
+    if args.get("wake_word") is None:
+        return await settings.set_sensitivity(_str(args, "sensitivity"))
+    sensitivity = args.get("sensitivity")
+    if sensitivity is not None and not isinstance(sensitivity, str):
+        raise TypeError("sensitivity must be a string or null")
+    return await settings.set_sensitivity(sensitivity, _str(args, "wake_word"))
+
+
+def _editor(app: web.Application) -> WakeEditor:
+    editor = app[WAKE_EDITOR]
+    if editor is None:
+        raise KeyError("this app cannot edit its wake words")
+    return editor
+
+
+async def _lookup(app: web.Application, args: dict[str, Any]) -> list[dict[str, Any]]:
+    editor = _editor(app)
+    return await asyncio.to_thread(
+        editor.lookup, _str(args, "wake_word"), _str(args, "phrase")
+    )
+
+
+async def _check_phonemes(app: web.Application, args: dict[str, Any]) -> str:
+    editor = _editor(app)
+    return await asyncio.to_thread(
+        editor.check_phonemes, _str(args, "wake_word"), _str(args, "phonemes")
+    )
+
+
+async def _set_wake_word(app: web.Application, args: dict[str, Any]) -> dict[str, Any]:
+    edit = args.get("edit") or {}
+    if not isinstance(edit, dict):
+        raise TypeError("edit must be an object")
+    return await _editor(app).set(_str(args, "wake_word"), edit)
+
+
+async def _reset_wake_word(app: web.Application, args: dict[str, Any]) -> dict[str, Any]:
+    return await _editor(app).reset(_str(args, "wake_word"))
+
+
 COMMANDS: dict[str, Handler] = {
     "ping": _ping,
     "wake_debug/enable": _enable,
     "wake_debug/tag": _tag,
     "wake_debug/delete": _delete,
     "wake_debug/clear": _clear,
+    "wake_debug/suggest": _suggest,
+    "settings/sensitivity": _sensitivity,
+    "wake_words/lookup": _lookup,
+    "wake_words/check_phonemes": _check_phonemes,
+    "wake_words/set": _set_wake_word,
+    "wake_words/reset": _reset_wake_word,
 }

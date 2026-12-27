@@ -2,7 +2,7 @@
  * How the page writes what the server sends: sizes, times, satellites, and
  * why a wake word was answered as it was.
  */
-import type { Recording } from "../api/types.js";
+import type { Recording, Sensitivity } from "../api/types.js";
 import type { LocalizeFunc } from "../common/localize.js";
 import { answeredBy } from "./recordings.js";
 
@@ -52,6 +52,13 @@ export function satelliteLabel(id: string | null, localize: LocalizeFunc): strin
   return id.replace(/^[^.]+\./, "");
 }
 
+const SENSITIVITIES = new Set<string>(["fewer_false_wakes", "balanced", "fewer_misses"]);
+
+/** One this page has words for; a newer server's is left out. */
+export function isSensitivity(value: unknown): value is Sensitivity {
+  return typeof value === "string" && SENSITIVITIES.has(value);
+}
+
 const KNOWN_REASONS = new Set([
   "prefix",
   "last",
@@ -60,6 +67,8 @@ const KNOWN_REASONS = new Set([
   "refused_elsewhere",
   "overturned_prefix",
   "overturned_last",
+  "overturned_confusable",
+  "vetoed",
   "timeout",
   "error",
   "no_more_audio",

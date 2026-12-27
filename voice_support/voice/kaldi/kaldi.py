@@ -30,6 +30,28 @@ _BEST_COST_RE = re.compile(
     r"([\d.eE+-]+) over (\d+) frames"
 )
 
+KALDI_GRAPH_PROGRAMS = (
+    # lang.py
+    "fstaddselfloops",
+    # mkgraph.sh
+    "add-self-loops",
+    "am-info",
+    "fstcomposecontext",
+    "fstdeterminizestar",
+    "fstisstochastic",
+    "fstminimizeencoded",
+    "fstpushspecial",
+    "fstrmepslocal",
+    "fstrmsymbols",
+    "fsttablecompose",
+    "make-h-transducer",
+    "tree-info",
+)
+"""The Kaldi programs building a wake word's graphs runs."""
+
+OPENFST_GRAPH_PROGRAMS = ("fstarcsort", "fstcompile", "fstconvert")
+"""The OpenFST programs building a wake word's graphs runs."""
+
 # (word, start_sec, end_sec)
 CtmWord = tuple[str, float, float]
 # (best_path_total_cost, n_output_frames)
@@ -90,16 +112,24 @@ class SpeechTools:
 
         return self._extended_env
 
-    def check(self) -> None:
-        """Fail early (and clearly) when the tool tree is incomplete."""
-        for path in (
-            self.kaldi_dir / "bin" / "online2-wav-nnet3-latgen-faster",
-            self.kaldi_dir / "bin" / "nbest-to-ctm",
-            self.egs_utils_dir / "prepare_lang.sh",
+    def graph_tools(self) -> list[Path]:
+        """Everything building a wake word's graphs runs (train.py): the
+        lexicon FST (lang.py) and ``mkgraph.sh``. The image ships these, and
+        nothing else of the tool tree beyond what the decoder links, so that
+        the page can change a wake word's confusables and pronunciations."""
+        return [
+            *(self.kaldi_dir / "bin" / name for name in KALDI_GRAPH_PROGRAMS),
+            *(self.openfst_dir / "bin" / name for name in OPENFST_GRAPH_PROGRAMS),
             self.egs_utils_dir / "mkgraph.sh",
-            self.egs_steps_dir / "online" / "nnet3" / "prepare_online_decoding.sh",
-            self.openfst_dir / "bin" / "fstcompile",
-        ):
+            self.egs_utils_dir / "lang" / "make_lexicon_fst.py",
+        ]
+
+    def can_build_graphs(self) -> bool:
+        return all(path.exists() for path in self.graph_tools())
+
+    def check(self) -> None:
+        """Fail early (and clearly) when graphs cannot be built."""
+        for path in self.graph_tools():
             if not path.exists():
                 raise FileNotFoundError(f"Missing Kaldi tool: {path}")
 

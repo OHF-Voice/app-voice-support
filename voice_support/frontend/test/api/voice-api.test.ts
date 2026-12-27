@@ -90,6 +90,22 @@ describe("VoiceApi", () => {
     expect(socket.sent[0].args).toEqual({ ids: ["20261205-143012-345-ab12"], tag: null });
   });
 
+  it("sets the sensitivity", async () => {
+    const { api, socket } = connected();
+    const answer = api.setSensitivity("fewer_misses");
+    expect(socket.sent[0]).toMatchObject({
+      command: "settings/sensitivity",
+      args: { sensitivity: "fewer_misses" },
+    });
+    const state = {
+      sensitivity: "fewer_misses",
+      sensitivities: ["fewer_false_wakes", "balanced", "fewer_misses"],
+      adjustable: true,
+    };
+    socket.receive({ message_id: socket.sent[0].message_id, result: state });
+    await expect(answer).resolves.toEqual(state);
+  });
+
   it("turns an error into an APIError with its code", async () => {
     const { api, socket } = connected();
     const answer = api.deleteRecordings(["nope"]);

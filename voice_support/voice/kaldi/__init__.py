@@ -26,7 +26,15 @@ It still needs the Kaldi and OpenFST binaries and an acoustic model, which
 are staged into ``local/`` -- see the README. Nothing here downloads them.
 """
 
-from .config import ConfigError, ServiceConfig, WakeWordConfig, load_config
+from .config import (
+    ConfigError,
+    ListEdit,
+    ServiceConfig,
+    WakeWordConfig,
+    WakeWordEdit,
+    load_config,
+    normalize_text,
+)
 from .kaldi import SpeechTools
 from .model import PreparedModel, prepare_model
 from .pool import (
@@ -35,11 +43,12 @@ from .pool import (
     maybe_start_decoder,
     maybe_start_shared_decoder,
 )
-from .train import train_wake_word
+from .train import build_signature, train_wake_word
 from .verify import Verifier, VerifyResult
 
 __all__ = [
     "ConfigError",
+    "ListEdit",
     "PreparedModel",
     "ResidentDecoder",
     "ServiceConfig",
@@ -47,6 +56,9 @@ __all__ = [
     "VerifyResult",
     "Verifier",
     "WakeWordConfig",
+    "WakeWordEdit",
+    "build_signature",
+    "normalize_text",
     "load_config",
     "SharedDecoder",
     "maybe_start_decoder",

@@ -4,7 +4,8 @@
  * The connection, dispatch, reconnect and liveness core of the ESPHome
  * Device Builder's ``ESPHomeAPI`` (esphome/device-builder-frontend,
  * Apache-2.0), without its login (ingress has logged the person in) or its
- * streaming commands, and with debug mode's commands in their place. Audio
+ * streaming commands, and with the sensitivity's and debug mode's commands
+ * in their place. Audio
  * and the archive are not on the socket: they are plain URLs
  * (``recordingUrl``, ``archiveUrl``) the browser fetches itself.
  */
@@ -17,11 +18,22 @@ import type {
   EventMessage,
   Recording,
   ResultMessage,
+  LookedUpWord,
   ServerInfoMessage,
+  Sensitivity,
+  SensitivitySuggestion,
+  SettingsState,
   SubscriptionCallback,
   Tag,
   WakeDebugState,
+  WakeWordEdit,
+  WakeWordsState,
 } from "./types.js";
+
+/** How long an edit may take to build: a wake word's graphs are rebuilt
+ * and a decoder started on them in about 2 s on a desktop PC; not yet timed
+ * on a Home Assistant Green, so this leaves a wide margin. */
+const EDIT_TIMEOUT_MS = 300000;
 
 const CONNECT_TIMEOUT_MS = 30000;
 const RECONNECT_MAX_DELAY_MS = 30000;
@@ -102,17 +114,70 @@ export class VoiceApi {
   }
 
   // ------------------------------------------------------------------
-  // Debug mode
+  // Settings and debug mode
 
-  /** Hear the server's events: at once ``wake_debug/state`` and
-   * ``wake_debug/recordings`` (all of them), then ``wake_debug/recording``
-   * (one new or retagged), ``wake_debug/removed`` (their ids) and
-   * ``wake_debug/state`` as they happen. Lost on a disconnect: subscribe
-   * again on the next ``onConnected``. */
+  /** Hear the server's events: at once ``wake_debug/state``,
+   * ``wake_debug/recordings`` (all of them) and ``settings/state``, then
+   * ``wake_debug/recording`` (one new or retagged), ``wake_debug/removed``
+   * (their ids), ``wake_debug/state``, ``settings/state`` and
+   * ``wake_words/state`` as they happen (the last also at once, from a
+   * server that has wake words to edit). Lost on a disconnect: subscribe again on the next
+   * ``onConnected``. */
   async subscribe(callback: SubscriptionCallback): Promise<void> {
     const messageId = this._nextMessageId();
     this._subscriptions.set(messageId, callback);
     await this._send<unknown>("subscribe", undefined, 10000, messageId);
+  }
+
+  setSensitivity(sensitivity: Sensitivity): Promise<SettingsState> {
+    return this.sendCommand<SettingsState>("settings/sensitivity", { sensitivity });
+  }
+
+  /** ``wakeWord``'s own sensitivity; ``null`` gives it the app's again. */
+  setWakeWordSensitivity(
+    wakeWord: string,
+    sensitivity: Sensitivity | null
+  ): Promise<SettingsState> {
+    return this.sendCommand<SettingsState>("settings/sensitivity", {
+      wake_word: wakeWord,
+      sensitivity,
+    });
+  }
+
+  /** Each word of ``phrase`` and the pronunciations ``wakeWord`` would use. */
+  lookUpPhrase(wakeWord: string, phrase: string): Promise<LookedUpWord[]> {
+    return this.sendCommand<LookedUpWord[]>("wake_words/lookup", {
+      wake_word: wakeWord,
+      phrase,
+    });
+  }
+
+  /** ``phonemes`` tidied, or an ``invalid_args`` error naming the ones the
+   * model does not have. */
+  checkPhonemes(wakeWord: string, phonemes: string): Promise<string> {
+    return this.sendCommand<string>("wake_words/check_phonemes", {
+      wake_word: wakeWord,
+      phonemes,
+    });
+  }
+
+  /** Verify ``wakeWord`` with ``edit`` from now on: answered once it is
+   * built and in use. */
+  editWakeWord(wakeWord: string, edit: WakeWordEdit): Promise<WakeWordsState> {
+    return this.sendCommand<WakeWordsState>(
+      "wake_words/set",
+      { wake_word: wakeWord, edit },
+      EDIT_TIMEOUT_MS
+    );
+  }
+
+  /** ``wakeWord`` as wake.yaml has it again. */
+  resetWakeWord(wakeWord: string): Promise<WakeWordsState> {
+    return this.sendCommand<WakeWordsState>(
+      "wake_words/reset",
+      { wake_word: wakeWord },
+      EDIT_TIMEOUT_MS
+    );
   }
 
   setDebugMode(enabled: boolean): Promise<WakeDebugState> {
@@ -131,6 +196,12 @@ export class VoiceApi {
 
   clearRecordings(): Promise<string[]> {
     return this.sendCommand<string[]>("wake_debug/clear");
+  }
+
+  /** Per wake word, what its tagged recordings would have come to at each
+   * sensitivity, and the one to use. */
+  suggestSensitivity(): Promise<SensitivitySuggestion[]> {
+    return this.sendCommand<SensitivitySuggestion[]>("wake_debug/suggest");
   }
 
   // ------------------------------------------------------------------

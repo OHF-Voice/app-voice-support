@@ -29,6 +29,16 @@ _LOGGER = logging.getLogger(__name__)
 UNKNOWN_WAKE_WORD = "unknown_wake_word"
 """Why a wake word was accepted unchecked: this app has no verifier for it."""
 
+FEWER_FALSE_WAKES = "fewer_false_wakes"
+BALANCED = "balanced"
+FEWER_MISSES = "fewer_misses"
+SENSITIVITIES = (FEWER_FALSE_WAKES, BALANCED, FEWER_MISSES)
+"""How readily a wake word is let through where Kaldi and Parakeet's second
+opinion are near their thresholds, chosen on the app's page
+(``settings.py``). A household that mostly hears false wakes and one that
+mostly goes unanswered want the same thresholds moved in opposite
+directions; what each step moves is ``ctc_wake.SENSITIVITY_SHIFTS``."""
+
 
 @dataclass(frozen=True)
 class VerifyRequest:
@@ -74,6 +84,37 @@ class MoreAudio:
 class Verifier(ABC):
     """A second opinion on a wake word detection."""
 
+    sensitivity: str = BALANCED
+    """One of ``SENSITIVITIES``, for a verifier that has thresholds to move:
+    every wake word's, except one given its own."""
+
+    _wake_word_sensitivity: dict[str, str] | None = None
+
+    def set_sensitivity(self, sensitivity: str) -> None:
+        if sensitivity not in SENSITIVITIES:
+            raise ValueError(f"sensitivity must be one of {', '.join(SENSITIVITIES)}")
+        self.sensitivity = sensitivity
+
+    def set_wake_word_sensitivity(self, wake_id: str, sensitivity: str | None) -> None:
+        """Give ``wake_id`` a sensitivity of its own; None: the rest's."""
+        if sensitivity is not None and sensitivity not in SENSITIVITIES:
+            raise ValueError(f"sensitivity must be one of {', '.join(SENSITIVITIES)}")
+        own = dict(self._wake_word_sensitivity or {})
+        if sensitivity is None:
+            own.pop(wake_id, None)
+        else:
+            own[wake_id] = sensitivity
+        self._wake_word_sensitivity = own
+
+    @property
+    def wake_word_sensitivity(self) -> dict[str, str]:
+        """The wake words given a sensitivity of their own, and theirs."""
+        return dict(self._wake_word_sensitivity or {})
+
+    def sensitivity_for(self, wake_id: str) -> str:
+        """The sensitivity ``wake_id`` is verified at."""
+        return (self._wake_word_sensitivity or {}).get(wake_id, self.sensitivity)
+
     @property
     @abstractmethod
     def wake_words(self) -> list[WakeWordInfo]:
@@ -118,6 +159,15 @@ class Verifier(ABC):
         """Parakeet's CTC head (``ctc_wake.CtcWake``), once it is loaded: a
         second opinion and a better boundary, for a verifier that uses
         them."""
+
+    def judged_at(
+        self, wake_id: str, detail: dict[str, Any], sensitivity: str
+    ) -> bool | None:
+        """Whether a verdict this verifier gave, from its ``detail``, would
+        have been an acceptance at ``sensitivity`` -- without hearing the
+        audio again. None when that cannot be told. The Debug page suggests a
+        sensitivity from this (``wake_debug.suggest_sensitivity``)."""
+        return None
 
     def describe(self) -> dict[str, Any]:
         """What this verifier is and how it is set up right now, kept with
@@ -169,6 +219,7 @@ def load_verifier(
     config_path: Path | None,
     train_dir: Path | None = None,
     split: str = SPLIT_PLACED,
+    edits_dir: Path | None = None,
 ) -> Verifier:
     """The verifier this install can run.
 
@@ -188,7 +239,9 @@ def load_verifier(
         return NoVerifier()
 
     try:
-        return KaldiVerifier(config_path, train_dir=train_dir, split=split)
+        return KaldiVerifier(
+            config_path, train_dir=train_dir, split=split, edits_dir=edits_dir
+        )
     except Exception:  # pylint: disable=broad-except
         _LOGGER.exception("Cannot load %s: nothing will be verified", config_path)
         return NoVerifier()
