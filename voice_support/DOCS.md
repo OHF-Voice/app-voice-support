@@ -108,6 +108,15 @@ accepted that was not there is a **False wake**. Open a recording for the
 details, such as how each check scored it, where it decided your command
 starts, and which other satellites heard it.
 
+Each recording also says what heard it: the satellite's maker, model and
+firmware, as Home Assistant knows them, and the versions of Voice Support
+and Home Assistant and the machine Home Assistant runs on. That way a
+mistake that only one firmware makes, or that started with an update, can
+be found. The app asks Home Assistant and the Supervisor for these, which is
+why it has access to their APIs. It only asks while **Keep wake word audio**
+is on, and it changes nothing. Some satellites don't tell Home Assistant
+their firmware; theirs is left empty.
+
 When several satellites hear you say the wake word, that is one row, showing
 the satellite that answered; open it to listen to the others. Tagging the row
 tags all of them. Each of the others says **Answered elsewhere**: it went

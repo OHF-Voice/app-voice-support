@@ -137,6 +137,67 @@ async def test_an_accepted_wake_word_is_kept_with_what_the_app_made_of_it(tmp_pa
         assert wav.getnframes() == ms_to_bytes(WAKE_MS + KEEP_AFTER_MS) // 2
 
 
+async def test_a_recording_says_what_heard_it(tmp_path):
+    asked = []
+    device = {
+        "manufacturer": "Nabu Casa",
+        "model": "Home Assistant Voice PE",
+        "model_id": None,
+        "sw_version": "25.12.1 (ESPHome 2025.12.0)",
+        "hw_version": None,
+    }
+
+    async def heard_by(satellite_id):
+        asked.append(satellite_id)
+        return {
+            "home_assistant_version": "2026.12.3",
+            "server": {"machine": "green", "arch": "aarch64", "operating_system": None},
+            "satellite_device": device,
+        }
+
+    wake_debug = await wake_debug_on(tmp_path, app_version="0.4.1", heard_by=heard_by)
+    await run_once(wake_debug, FakeVerifier(Verdict(accepted=True, wake_word_audio_ms=1420)))
+
+    [recording] = wake_debug.recordings()
+    assert asked == ["kitchen"]
+    assert recording["app_version"] == "0.4.1"
+    assert recording["home_assistant_version"] == "2026.12.3"
+    assert recording["server"]["machine"] == "green"
+    assert recording["satellite_device"] == device
+
+
+async def test_a_recording_is_kept_without_what_heard_it_when_nobody_says(
+    tmp_path, monkeypatch
+):
+    """Home Assistant failing to answer, or taking too long, costs the
+    recording nothing but those fields."""
+
+    async def broken(satellite_id):
+        raise RuntimeError("no")
+
+    async def stuck(satellite_id):
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr("voice.wake_debug.HEARD_BY_WAIT_SECONDS", 0.05)
+    for heard_by in (broken, stuck):
+        folder = tmp_path / heard_by.__name__
+        wake_debug = await wake_debug_on(folder, app_version="0.4.1", heard_by=heard_by)
+        await run_once(wake_debug, FakeVerifier(Verdict(accepted=True, wake_word_audio_ms=1420)))
+        [recording] = wake_debug.recordings()
+        assert recording["app_version"] == "0.4.1"
+        assert recording["home_assistant_version"] is None
+        assert recording["server"] is None
+        assert recording["satellite_device"] is None
+
+
+async def test_without_home_assistant_those_fields_are_null(tmp_path):
+    wake_debug = await wake_debug_on(tmp_path)
+    await run_once(wake_debug, FakeVerifier(Verdict(accepted=True, wake_word_audio_ms=1420)))
+    [recording] = wake_debug.recordings()
+    for field in ("app_version", "home_assistant_version", "server", "satellite_device"):
+        assert recording[field] is None
+
+
 async def test_a_wake_word_named_with_more_text_is_kept_under_its_id(tmp_path):
     wake_debug = await wake_debug_on(tmp_path)
     verdict = Verdict(accepted=True, wake_word_audio_ms=1420)

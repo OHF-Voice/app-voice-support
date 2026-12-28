@@ -27,6 +27,7 @@ from aiohttp import web
 
 from . import NAME, __version__, cpu, vad, wake_edits
 from .downloads import default_models_dir, ensure_model
+from .home_assistant import HomeAssistantInfo
 from .mdns import Advertiser
 from .server import build_app
 from .settings import FILE as SETTINGS_FILE
@@ -236,6 +237,9 @@ async def _run(args: argparse.Namespace) -> None:
             "wake_words": [w.to_json() for w in verifier.wake_words],
         }
 
+    # What heard each wake word debug mode keeps, as Home Assistant knows
+    # it; nothing to ask outside an app the Supervisor installed.
+    home_assistant = HomeAssistantInfo.from_environment()
     wake_debug = WakeDebug(
         data_dir / WAKE_DEBUG_FOLDER,
         about=about,
@@ -244,6 +248,8 @@ async def _run(args: argparse.Namespace) -> None:
         config_files=(
             [wake_config, data_dir / wake_edits.FILE] if wake_config is not None else []
         ),
+        app_version=__version__,
+        heard_by=None if home_assistant is None else home_assistant.heard_by,
     )
     await asyncio.to_thread(wake_debug.load)
 
@@ -305,6 +311,8 @@ async def _run(args: argparse.Namespace) -> None:
             await ui_runner.cleanup()
         await runner.cleanup()
         await wake_debug.stop()
+        if home_assistant is not None:
+            await home_assistant.close()
         await verifier.stop()
 
 
