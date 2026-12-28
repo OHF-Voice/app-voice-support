@@ -36,6 +36,12 @@
   and not when something just sounded like speech. A Home Assistant that
   does not ask yet ignores it, and the pause is waited out as before.
   `--pause-seconds` changes the wait; 0 turns it off.
+- A satellite whose audio stops after a wake word no longer stays listening
+  for hours. After 5 s with no audio, the app ends the command where the
+  audio stopped, and Home Assistant ends the run. A run still going 30 s
+  after it began is ended the same way. Before, Home Assistant waited for
+  audio that never came, and nothing else could end the run (#13). The app
+  logs a warning each time, with how much audio the run got.
 
 ## 0.4.0
 
