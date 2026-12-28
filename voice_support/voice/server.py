@@ -58,6 +58,17 @@ MAX_RUN_BYTES = ms_to_bytes(MAX_RUN_SECONDS * 1000)
 VERIFY_TIMEOUT = 5.0
 """How long one decode may take before the detection is accepted anyway."""
 
+STALL_SECONDS = 5.0
+"""How long a run may go without audio before it is over. A satellite
+streams in real time, a chunk every few tens of milliseconds, so this long
+with nothing on a connection that stays open is a satellite or Home
+Assistant that stopped sending, not a pause."""
+
+RUN_DEADLINE_SECONDS = MAX_RUN_SECONDS
+"""How long after ``run-start`` a run may go on, whatever its audio does.
+Audio arriving in real time fills the buffer first, so only audio arriving
+slower than that reaches it."""
+
 VERIFIER: web.AppKey[Verifier] = web.AppKey("verifier", Verifier)
 NAME: web.AppKey[str] = web.AppKey("name", str)
 VERSION: web.AppKey[str] = web.AppKey("version", str)
@@ -126,11 +137,15 @@ class _Audio:
         self._changed = asyncio.Event()
         self.closed = False
         self.overflowed = False
+        self.last_fed = time.monotonic()
+        """When audio last arrived (``time.monotonic()``), or the run was
+        opened if none has."""
 
     def __len__(self) -> int:
         return len(self._buffer)
 
     def feed(self, data: bytes) -> None:
+        self.last_fed = time.monotonic()
         room = self._max_bytes - len(self._buffer)
         if room <= 0:
             self.overflowed = True
@@ -145,7 +160,9 @@ class _Audio:
         self._changed.set()
 
     @property
-    def _done(self) -> bool:
+    def ended(self) -> bool:
+        """No more audio will be read: Home Assistant said so, or the run
+        holds all it may."""
         return self.closed or self.overflowed
 
     def data(self, start: int = 0, end: int | None = None) -> bytes:
@@ -156,10 +173,10 @@ class _Audio:
         while True:
             if len(self._buffer) >= num_bytes:
                 return True
-            if self._done:
+            if self.ended:
                 return False
             self._changed.clear()
-            if len(self._buffer) >= num_bytes or self._done:
+            if len(self._buffer) >= num_bytes or self.ended:
                 continue
             await self._changed.wait()
 
@@ -208,7 +225,8 @@ async def _run(request: web.Request) -> web.WebSocketResponse:
 
     Reading and analysing are two tasks, and the first to finish ends the
     run -- the analysis because it has said everything, the reader because
-    Home Assistant hung up and there is nobody left to say it to.
+    Home Assistant hung up and there is nobody left to say it to. A third
+    ends a run whose audio stopped coming (``_Run.watch``).
     """
     websocket = web.WebSocketResponse()
     await websocket.prepare(request)
@@ -222,15 +240,17 @@ async def _run(request: web.Request) -> web.WebSocketResponse:
     )
     reader = asyncio.create_task(run.drain(), name="voice-run-read")
     analysis = asyncio.create_task(run.analyse(), name="voice-run-analyse")
+    watchdog = asyncio.create_task(run.watch(), name="voice-run-watch")
+    tasks = (reader, analysis, watchdog)
 
     try:
-        await asyncio.wait({reader, analysis}, return_when=asyncio.FIRST_COMPLETED)
+        await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
     finally:
         run.audio.close()
         run.give_up()
-        for task in (reader, analysis):
+        for task in tasks:
             task.cancel()
-        await asyncio.gather(reader, analysis, return_exceptions=True)
+        await asyncio.gather(*tasks, return_exceptions=True)
         await websocket.close()
 
     return websocket
@@ -338,6 +358,50 @@ class _Run:
         except Exception:  # pylint: disable=broad-except
             _LOGGER.exception("%s: run failed", timing.satellite_id.get())
             await self.send(Error("internal", "the run could not be analysed"))
+
+    async def watch(self) -> None:
+        """Return once the run's audio has stopped coming, having ended the
+        command where it stopped. Until then, and for good once Home
+        Assistant has ended the audio itself, wait.
+
+        Home Assistant's cap on a command counts the audio it has passed
+        on, and it notices the app going away only when the next audio
+        arrives, so with none arriving only an ``stt-vad-end`` from here ends
+        the run on its side. Without one, a satellite that stopped streaming
+        after its wake word stayed listening for hours (#13). It is sent
+        whatever the analysis is doing, verifying included: Home Assistant's
+        2 s for a verdict ran out long before, and it went on as if the wake
+        word were accepted.
+        """
+        await self._started.wait()
+        if (self.start is None) or self._abandoned:
+            return
+        began = time.monotonic()
+        while True:
+            if self.audio.ended:
+                # audio-end, which ends the stream on Home Assistant's side,
+                # or the run's ceiling, which the analysis answers
+                await asyncio.Event().wait()
+            now = time.monotonic()
+            quiet = now - self.audio.last_fed
+            left = min(STALL_SECONDS - quiet, RUN_DEADLINE_SECONDS - (now - began))
+            if left <= 0:
+                break
+            await asyncio.sleep(left)
+
+        received_ms = bytes_to_ms(len(self.audio))
+        _LOGGER.warning(
+            "%s: %s; ending the run at %d ms of audio",
+            self.start.satellite_id or "unknown satellite",
+            f"no audio for {quiet:.1f}s"
+            if quiet >= STALL_SECONDS
+            else f"still going {RUN_DEADLINE_SECONDS:g}s after it began",
+            received_ms,
+        )
+        if self.start.silence_seconds is not None:
+            # Only a run asked to endpoint: one that was not leaves the end
+            # of the command to Home Assistant, which is not waiting on it.
+            await self.send(SttVadEnd(received_ms))
 
     # ------------------------------------------------------------------
 

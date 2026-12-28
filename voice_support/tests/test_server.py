@@ -16,6 +16,7 @@ from aiohttp.test_utils import TestServer
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from voice import priority, timing, vad  # noqa: E402
+from voice import server as run_server  # noqa: E402
 from voice.kaldi.config import ServiceConfig  # noqa: E402
 from voice.kaldi.verify import VerifyResult  # noqa: E402
 from voice.protocol import (  # noqa: E402
@@ -834,6 +835,162 @@ def test_a_run_that_starts_at_speech_is_still_endpointed(monkeypatch):
 
     assert [event["type"] for event in events] == ["stt-vad-start", "stt-vad-end"]
     assert events[0]["timestamp"] == 200
+
+
+# ----------------------------------------------------------------------
+# Audio that stops coming
+
+
+async def _left_open(verifier, start, sent_ms, chunks=0, chunk_ms=100, gap=0.1):
+    """A run Home Assistant never ends: ``sent_ms`` of audio at once, then
+    ``chunks`` more, ``gap`` apart, then nothing, with the connection left
+    open. Every event the app sent before it closed the run, which it has
+    to do by itself."""
+    server = TestServer(build_app(verifier, "Voice", "0.1.0"))
+    await server.start_server()
+    try:
+        async with ClientSession() as session:
+            async with session.ws_connect(server.make_url("/run")) as websocket:
+                await websocket.send_json(start.to_json())
+                await websocket.send_bytes(pcm(sent_ms))
+
+                async def trickle():
+                    for _ in range(chunks):
+                        await asyncio.sleep(gap)
+                        if websocket.closed:
+                            return
+                        await websocket.send_bytes(pcm(chunk_ms))
+
+                sending = asyncio.ensure_future(trickle())
+                try:
+                    async with asyncio.timeout(3):
+                        return [
+                            json.loads(message.data)
+                            async for message in websocket
+                            if message.type.name == "TEXT"
+                        ]
+                finally:
+                    sending.cancel()
+                    await asyncio.gather(sending, return_exceptions=True)
+    finally:
+        await server.close()
+
+
+def test_audio_that_stops_ends_the_command_where_it_stopped(monkeypatch, caplog):
+    """A satellite that went quiet after its wake word stayed listening for
+    hours: Home Assistant counts its own limit in audio, so nothing but the
+    app's stt-vad-end ends its stream when none arrives (#13)."""
+    monkeypatch.setattr(run_server, "STALL_SECONDS", 0.3)
+    hears(monkeypatch, [0.0])
+    start = RunStart(
+        wake_word_phrase="okay nabu", wake_word_audio_ms=WAKE_MS, silence_seconds=0.7
+    )
+
+    events = run(_left_open(FakeVerifier([Verdict(accepted=True)]), start, WAKE_MS + 300))
+
+    assert [event["type"] for event in events] == ["wake-word-end", "stt-vad-end"]
+    assert events[1]["timestamp"] == WAKE_MS + 300
+    assert "no audio for 0." in caplog.text
+    assert "; ending the run at 1300 ms of audio" in caplog.text
+
+
+def test_audio_that_stops_before_the_verdict_still_ends_the_command(
+    monkeypatch, caplog
+):
+    """The wake word's own audio never all arrived, so there is nothing to
+    verify. Home Assistant gave up on the verdict at 2 s and went on as if
+    it were accepted; it still waits for the command's end."""
+    caplog.set_level("INFO")
+    monkeypatch.setattr(run_server, "STALL_SECONDS", 0.3)
+    start = RunStart(
+        wake_word_phrase="okay nabu", wake_word_audio_ms=WAKE_MS, silence_seconds=0.7
+    )
+    verifier = FakeVerifier([Verdict(accepted=True)])
+
+    events = run(_left_open(verifier, start, WAKE_MS // 2))
+
+    assert events == [{"type": "stt-vad-end", "timestamp": WAKE_MS // 2}]
+    assert verifier.seen == []
+    assert "run ended before verdict" in caplog.text
+
+
+def test_a_run_not_asked_to_endpoint_is_closed_without_an_end(monkeypatch):
+    monkeypatch.setattr(run_server, "STALL_SECONDS", 0.3)
+    start = RunStart(
+        wake_word_phrase="okay nabu", wake_word_audio_ms=WAKE_MS, silence_seconds=None
+    )
+
+    events = run(_left_open(FakeVerifier([Verdict(accepted=True)]), start, WAKE_MS // 2))
+
+    assert events == []
+
+
+def test_audio_that_keeps_coming_is_not_cut_off(monkeypatch):
+    """Ten chunks a quarter of the stall apart: the run goes on as long as
+    they do, and ends where the speech does."""
+    monkeypatch.setattr(run_server, "STALL_SECONDS", 0.2)
+    hears(monkeypatch, [1.0] * 30 + [0.0])
+    start = RunStart(
+        wake_word_phrase="okay nabu", wake_word_audio_ms=WAKE_MS, silence_seconds=0.7
+    )
+
+    events = run(
+        _run(
+            FakeVerifier([Verdict(accepted=True)]),
+            start=start,
+            command_ms=2000,
+            chunk_ms=200,
+            chunk_gap=0.05,
+        )
+    )
+
+    assert [event["type"] for event in events] == [
+        "wake-word-end",
+        "stt-vad-start",
+        "stt-vad-end",
+    ]
+    assert events[2]["timestamp"] == WAKE_MS + 1300
+
+
+class SlowVerifier(FakeVerifier):
+    async def verify(self, request, pcm_data, final):
+        await asyncio.sleep(0.5)
+        return await super().verify(request, pcm_data, final)
+
+
+def test_a_verdict_after_audio_end_is_waited_for(monkeypatch, caplog):
+    """Once Home Assistant has ended the audio, its stream is over and
+    nothing hangs: a slow verdict is still given, however long the quiet."""
+    monkeypatch.setattr(run_server, "STALL_SECONDS", 0.2)
+    start = RunStart(
+        wake_word_phrase="okay nabu", wake_word_audio_ms=WAKE_MS, silence_seconds=0.7
+    )
+
+    events = run(_run(SlowVerifier([Verdict(accepted=True)]), start=start))
+
+    assert [event["type"] for event in events] == ["wake-word-end"]
+    assert "ending the run" not in caplog.text
+
+
+def test_audio_slower_than_real_time_ends_at_the_deadline(monkeypatch, caplog):
+    """50 ms of audio every 0.1 s never stalls and would take a minute to
+    fill the run, so the deadline after run-start ends it."""
+    monkeypatch.setattr(run_server, "RUN_DEADLINE_SECONDS", 0.5)
+    hears(monkeypatch, [0.0])
+    start = RunStart(
+        wake_word_phrase="okay nabu", wake_word_audio_ms=WAKE_MS, silence_seconds=0.7
+    )
+
+    events = run(
+        _left_open(
+            FakeVerifier([Verdict(accepted=True)]), start, WAKE_MS, chunks=20, chunk_ms=50
+        )
+    )
+
+    assert [event["type"] for event in events] == ["wake-word-end", "stt-vad-end"]
+    # About 0.25 s of the command had arrived
+    assert WAKE_MS + 100 <= events[1]["timestamp"] <= WAKE_MS + 400
+    assert "still going 0.5s after it began; ending the run at" in caplog.text
 
 
 async def _until_the_command_ends(verifier, start, command_ms=2000):

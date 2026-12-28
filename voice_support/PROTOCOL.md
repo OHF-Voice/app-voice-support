@@ -190,6 +190,19 @@ Ordering is the obvious one: `wake-word-end` before `stt-vad-start` before
 `stt-vad-end`, and the app writes a line to its log saying that is what
 happened — Home Assistant is told where the boundary is, not why.
 
+So does audio that stops coming. After 5 s with no audio, or 30 s after
+`run-start` whatever the audio has done, and only while Home Assistant has not
+sent `audio-end`, the app sends `stt-vad-end` at the end of the audio it has
+and closes the connection. A run it was not asked to endpoint is closed with
+nothing sent. This is sent at whatever point the run has reached, so it can
+come with no wake word verdict before it: Home Assistant's 2 s for a verdict
+ran out long before, and it went on as if the wake word were accepted. Home
+Assistant needs it because its 15 s cap counts the audio it has passed on,
+and it notices the app going away only when more audio arrives. With none
+arriving, nothing else ends the run, and a satellite that stopped streaming
+after its wake word stayed listening for hours
+([#13](https://github.com/OHF-Voice/app-voice-support/issues/13)).
+
 ## Reading audio is not analysing it
 
 Audio arrives for the whole run while a verification holds the decoder for
@@ -210,7 +223,9 @@ Every event has a deadline, and every deadline fails open. No wake word
 verdict in time and the detection stands as the satellite reported it; no
 `stt-vad-start` and the satellite's own `wake_word_audio_ms` is the boundary.
 No `stt-vad-end`, and the command ends where the app went away: it closed the
-connection, sent `error`, or stopped taking audio. An app that stays
+connection, sent `error`, or stopped taking audio. Home Assistant notices
+those at its next chunk of audio, so an app that endpoints also ends a run
+whose audio stopped (above). An app that stays
 connected and says nothing holds the command to the 15 s cap, so an app that
 endpoints has to answer every run it was asked to endpoint. An app Home
 Assistant cannot reach gets no run, and Home Assistant's own segmenter finds
