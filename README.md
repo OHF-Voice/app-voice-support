@@ -32,6 +32,19 @@ docker run -d -p 10900:10900 ghcr.io/ohf-voice/app-voice-support-standalone:late
 It needs no arguments and no Supervisor: it serves `/info`, `/run` and
 `/health` on 10900, the same as the app does.
 
+The app's page is off unless asked for. Pass `--ui-port`, publish the port,
+and mount a volume at `/data` to keep what it records:
+
+```sh
+docker run -d -p 10900:10900 -p 127.0.0.1:8099:8099 -v voice-support-data:/data \
+    ghcr.io/ohf-voice/app-voice-support-standalone:latest --ui-port 8099
+```
+
+Without Home Assistant's ingress in front of it the page has no login:
+whoever reaches the port can use it. Publish it on localhost, as above, or
+put it behind a reverse proxy of your own and pass `--ui-trusted-proxy` with
+the proxy's address so that the page refuses everything else.
+
 ## Local build
 
 ```sh
