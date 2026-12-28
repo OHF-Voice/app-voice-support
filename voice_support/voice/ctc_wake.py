@@ -31,7 +31,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -71,6 +71,24 @@ class WakeWordCtc:
     """The second opinion's (``wake_ratio``) at the balanced sensitivity;
     None for none."""
 
+    thresholds: Mapping[str, float] = field(default_factory=dict)
+    """The same per Kaldi refusal (``prefix``, ``last``, ``confusable``),
+    where it is not ``threshold``. The three refusals are not equally good
+    evidence: a `prefix` refusal of a wake word said from across the room is
+    Kaldi's commonest mistake, and a `confusable` one its rarest."""
+
+    ceiling: float | None = None
+    """The highest any sensitivity overturns at: fewer misses adds 0.2 to
+    each threshold, and a threshold already near the scores of overheard
+    speech has less room than that."""
+
+    second_look: bool = False
+    """A refusal is looked at again, Kaldi and Parakeet both, on the window
+    ``wake_kaldi.TAIL_MS`` later, and an acceptance there wakes. Where the
+    detector fires before the phrase is over, the first window holds a
+    truncated wake word and both refuse it; a little later both hear all
+    of it."""
+
     rivals: tuple[str, ...] = field(default_factory=tuple)
     """Near misses that keep a rejection the score alone would overturn."""
 
@@ -98,16 +116,24 @@ SENSITIVITY_SHIFTS: dict[str, tuple[float, float]] = {
     FEWER_MISSES: (0.2, 0.05),
 }
 """What each sensitivity (``verify.SENSITIVITIES``) adds to a wake word's
-threshold and to its veto. ``veto_any`` stays where it is. The veto's steps
+thresholds (up to its ``ceiling``) and to its veto. ``veto_any`` stays where
+it is. The veto's steps
 are uneven: balanced's sits above real wake words that reach 1.6, and moving
 fewer misses' up with it lets through false wakes scored 1.78 and 1.80."""
 
 
-def _overturn_limit(wake: WakeWordCtc, sensitivity: str) -> float | None:
-    """The score at or below which the second opinion overturns a refusal."""
+def _overturn_limit(
+    wake: WakeWordCtc, sensitivity: str, rejected_by: str | None = None
+) -> float | None:
+    """The score at or below which the second opinion overturns Kaldi's
+    ``rejected_by`` refusal."""
     if wake.threshold is None:
         return None
-    return wake.threshold + SENSITIVITY_SHIFTS[sensitivity][0]
+    limit = (
+        wake.thresholds.get(rejected_by or "", wake.threshold)
+        + SENSITIVITY_SHIFTS[sensitivity][0]
+    )
+    return limit if wake.ceiling is None else min(limit, wake.ceiling)
 
 
 def _veto_limit(wake: WakeWordCtc, margin: Any, sensitivity: str) -> float | None:
@@ -143,18 +169,57 @@ WAKE_WORDS: dict[str, WakeWordCtc] = {
         # Raising Kaldi's theta_competitor instead admits the far-field near
         # misses users reported, and capping the rival margin at 0.1 more
         # than doubles the near misses let through.
+        #
+        # Since 0.4.0 the vetoes are lower, a `prefix` refusal is overturned
+        # up to 1.3, and a refusal is looked at again 0.3 s later
+        # (``second_look``, its score read from placement's encoding as
+        # ``wake_kaldi.py`` does). Measured on 781 recordings people reported from
+        # 27 satellites (426 wake words, 355 not), on four speakers' 1,632
+        # wake words across a room on Voice PE taps with a command spoken
+        # straight after (the detector hears 829 of them at its 0.85 cutoff),
+        # on 1,200 synthesized near misses played over those taps, and on
+        # 116 h of dinner-table speech, read speech and an office, where the
+        # detector was let fire at a 0.05 cutoff (1,746 times) to have
+        # something to count:
+        #
+        #                       reported     room   near    reported   116 h
+        #                       wake words   wake   misses  not wake   at 0.05
+        #   0.4.0               320 (75.1%)  802    16      24         21
+        #   vetoes 1.6 / 1.3    315 (73.9%)  800    14      14          8
+        #   + second look       331 (77.7%)  810    14      18         13
+        #   + prefix at 1.3     354 (83.1%)  810    14      24         19
+        #   + prefix at 1.5     371 (87.1%)  810    14      35         55
+        #
+        # It is not one household's gain: on either random half of the
+        # clips, 81.1% and 85.2% of reported wake words against 71.4% and
+        # 78.9%, and 12 of 170 and 12 of 185 reported false wakes against
+        # 12 and 12. Fewer false wakes then has `prefix` at 1.1 and
+        # the veto at 1.05: 75.4% and 12 of the 355, against 69.5% and 10.
+        # Fewer misses stops at the ceiling: 85.7% and 31, against 82.9% and
+        # 33; without it, 89.4% and 42.
+        #
+        # This is with every refusal looked at again. On a Home Assistant
+        # Green a fifth come too late for that (``wake_kaldi.SECOND_LOOK_BY``),
+        # and with another satellite waiting only a phrase against the
+        # window's edge is looked at again, as in 0.4.0: 334 reported wake
+        # words, 800, 14, 18 and 15 then.
         threshold=1.1,
+        thresholds={"prefix": 1.3},
+        ceiling=1.3,
         overrides=OVERRIDABLE | {"confusable"},
-        # 1.5 at first, which refused two of one household's real wake
-        # words (1.54, 1.61). Between 1.5 and 1.65 it refused 3 of the 1,868
-        # real wake words, one detector-fired near miss ("okay okay"), and 2
-        # of the 10 speech and television windows it refuses below veto_any.
-        # Raising VETO_MARGIN instead lets through more television.
-        veto=1.65,
-        # Only television and overheard speech got near: costs none of the
-        # real wake words, and halves what the veto alone leaves of the
-        # speech and television windows.
-        veto_any=2.0,
+        second_look=True,
+        # 1.5 at first, then 1.65 for two of one household's real wake words
+        # (1.54, 1.61). At 1.3 it refuses 3 more of the 426 reported wake
+        # words, which the second look more than brings back, and 6 of the
+        # 20 reported false wakes that veto_any leaves; at 1.4, with the
+        # second look, 26 reported false wakes are accepted where 0.4.0
+        # accepted 24. Raising VETO_MARGIN instead lets through more
+        # television.
+        veto=1.3,
+        # 2.0 until the second look: of what Kaldi accepted and Parakeet
+        # scored 1.6-2.0, 2 were reported wake words and 4 were not, and of
+        # the 21 windows of overheard speech the two let through, 7.
+        veto_any=1.6,
         # The verifier's confusables (wake.yaml) less the 25 that beat "okay
         # nabu" by more than 0.3 per frame on over 1% of the real wake words
         # the score overturns ("now", "new", "near", "night", "boo", "maybe").
@@ -189,19 +254,62 @@ WAKE_WORDS: dict[str, WakeWordCtc] = {
     # The threshold is voice-incubator's. The veto is from one household's
     # 327 tagged recordings (35 wake words, 292 not; 21 and 283 once the
     # copies other satellites heard are counted once), the only Hey Mycroft
-    # measured here. Its detector fired on Hey Mycroft about 20 times a day
-    # when nobody said it; Kaldi refused all but 4 of those, which Parakeet
-    # scored 1.80-2.26, against 1.63 at most for the real wake words Kaldi
-    # accepted but one (3.28). Above 1.75 refuses all 4 and that one: 21 of
-    # 21 spoken wake words served and 3 of 283 false wakes before, 20 and 0
+    # measured here then. Its detector fired on Hey Mycroft about 20 times a
+    # day when nobody said it; Kaldi refused all but 4 of those, which
+    # Parakeet scored 1.80-2.26, against 1.63 at most for the real wake words
+    # Kaldi accepted but one (3.28). Above 1.75 refuses all 4 and that one: 21
+    # of 21 spoken wake words served and 3 of 283 false wakes before, 20 and 0
     # with it, at every sensitivity. Above 2.0, as for the others, refused
     # only one of the 3 for the same cost.
+    #
+    # The rest is measured on 3,036 recorded "hey mycroft" (1,200 close, 1,200
+    # across a room, 600 with a command straight after, 36 on a Voice PE),
+    # 2,430 recorded phrases that are not it plus 292 on a Voice PE, that
+    # household's recordings (36 wake words by then, 292 not, each satellite's
+    # copy counted), and the 116 h of speech described for "okay nabu" with
+    # the detector let fire at a 0.10 cutoff. Percent of all wake words, heard
+    # by the detector or not, at its 0.95 cutoff; the second look's score is
+    # read from placement's encoding, as ``wake_kaldi.py`` does:
+    #
+    #                          close  room   then a   reported  not it  reported  116 h
+    #                                        command                    not wake  at 0.10
+    #   0.4.0 (1.2, no veto)   90.9   38.2   90.5     24 of 36  66      4         74
+    #   + veto_any 1.75        87.3   36.4   87.0     23        41      0          9
+    #   + second look          93.3   41.5   93.3     25        51      0         15
+    #   + prefix at 1.4        93.9   45.3   94.2     33        55      0         38
+    #   + confusable at 1.0    94.5   45.8   94.7     33        56      0         38
+    #   prefix at 1.5 instead  95.0   47.3   95.3     34        60      1         60
+    #
+    # So on these recordings the veto cost 3.6 points of the close wake words
+    # that the household's 21 did not show, and the second look brings back
+    # twice that. `prefix` stops at 1.4: 1.5 lets one of the household's false
+    # wakes back in and half as many again of the windows of overheard speech,
+    # for 1.5 points across a room. Kaldi's thresholds (wake.yaml) were
+    # searched too, and moving them bought nothing more. On either random
+    # half of the clips: 95.3 / 44.7 / 95.5 and 93.7 / 46.9 / 93.9 against
+    # 88.2 / 34.8 / 89.0 and 86.5 / 37.9 / 85.2 with the veto alone. Fewer
+    # false wakes: 93.4 / 39.3 and 25 of 36, against 85.4 / 30.8 and 20.
+    # Fewer misses stops at the ceiling, `prefix` at 1.5: 95.8 / 50.0, 34 of
+    # 36 and 1 reported false wake, against 89.0 / 42.2, 31 and none; at 1.6,
+    # 3 reported false wakes and 103 windows of overheard speech for 69.
+    # As for "okay nabu", a Green looks again at about four refusals in
+    # five, and while another satellite waits only at a phrase against the
+    # window's edge: 89.6 / 40.8 / 89.3, 31, 48, 0 and 21 then.
+    #
+    # The detector's cutoff is the other half of this. At 0.87 instead of
+    # 0.95, with the settings below: 95.5 / 48.7 / 96.0, the same 33 of 36,
+    # 57 not-it phrases and one more on a Voice PE, no reported false wakes,
+    # and none in the 116 h.
     "hey_mycroft": WakeWordCtc(
         spellings=(
             "hey mycroft", "hey my craft", "hey microsoft", "hi mycroft",
             "hey my croft",
         ),
         threshold=1.2,
+        thresholds={"prefix": 1.4, "confusable": 1.0},
+        ceiling=1.5,
+        overrides=OVERRIDABLE | {"confusable"},
+        second_look=True,
         veto_any=1.75,
     ),
 }
@@ -374,12 +482,25 @@ class CtcWake:
         )
         return Encoded(log_probs, frame_seconds)
 
+    @staticmethod
+    def without_lead(encoded: Encoded, seconds: float) -> Encoded:
+        """``encoded`` less its first ``seconds``, to the nearest frame: the
+        end of a longer slice read as the encoding of a shorter one."""
+        drop = max(0, round(seconds / encoded.frame_seconds))
+        return Encoded(encoded.log_probs[drop:], encoded.frame_seconds)
+
     def overrides(self, wake_id: str) -> frozenset[str]:
         """The Kaldi refusals of this wake word the second opinion may
         overturn: none without a second opinion for it."""
         if wake_id not in self._ratios:
             return frozenset()
         return self.wake_words[wake_id].overrides
+
+    def looks_again(self, wake_id: str) -> bool:
+        """Whether a refusal of this wake word is put to the window
+        ``wake_kaldi.TAIL_MS`` later as well (``WakeWordCtc.second_look``)."""
+        wake = self.wake_words.get(wake_id)
+        return wake_id in self._ratios and wake is not None and wake.second_look
 
     def vetoes(self, wake_id: str) -> bool:
         """Whether a Kaldi acceptance of this wake word is put to the score
@@ -404,7 +525,7 @@ class CtcWake:
         if ratio is None:
             return None
         wake = self.wake_words[wake_id]
-        threshold = _overturn_limit(wake, sensitivity)
+        threshold = _overturn_limit(wake, sensitivity, rejected_by)
         if rejected_by not in wake.overrides or threshold is None:
             return RatioVerdict(False)
         return await asyncio.to_thread(
@@ -444,7 +565,40 @@ class CtcWake:
         veto) -- by the rules ``second_opinion`` and ``veto`` apply, without
         hearing the audio again. None when it kept too little to tell: a
         verdict from before the veto, or from before ``confusable`` refusals
-        were put to the score."""
+        were put to the score.
+
+        A wake word whose refusals are looked at again
+        (``WakeWordCtc.second_look``) wakes on either look, and the verifier
+        keeps what it made of both (``first_look``, ``second_look``). With
+        one look kept, a refusal here cannot be told from a wake word the
+        later window would have brought back, so it is None, unless the
+        verifier said why it did not look again (``no_second_look``): that
+        was the time the verdict took or who was waiting on it, which no
+        sensitivity changes. That leaves out an acceptance that a stricter
+        sensitivity would have refused at first, and every refusal from
+        before the second look.
+        """
+        earlier, later = detail.get("first_look"), detail.get("second_look")
+        if isinstance(earlier, dict):
+            looks = [earlier, detail]
+        elif isinstance(later, dict):
+            looks = [detail, later]
+        else:
+            looks = [detail]
+        judged = [self._look_judged_at(wake_id, look, sensitivity) for look in looks]
+        if True in judged:
+            return True
+        if None in judged:
+            return None
+        if len(looks) == 1 and self.looks_again(wake_id) and "no_second_look" not in detail:
+            return None
+        return False
+
+    def _look_judged_at(
+        self, wake_id: str, detail: dict[str, Any], sensitivity: str
+    ) -> bool | None:
+        """``judged_at`` for one look: one window's Kaldi result and what
+        Parakeet scored it."""
         kaldi = detail.get("accepted")
         if not isinstance(kaldi, bool) or detail.get("error") is not None:
             return None
@@ -470,7 +624,7 @@ class CtcWake:
             limit = _veto_limit(wake, margin, sensitivity)
             return limit is None or score <= limit
         rejected_by = detail.get("rejected_by")
-        threshold = _overturn_limit(wake, sensitivity)
+        threshold = _overturn_limit(wake, sensitivity, rejected_by)
         if rejected_by not in wake.overrides or threshold is None:
             return False
         if opinion is None or "overturned" not in opinion:

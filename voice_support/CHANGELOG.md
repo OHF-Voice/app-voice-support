@@ -8,8 +8,38 @@
   household that sent us Hey Mycroft recordings, the satellites heard "Hey
   Mycroft" about 20 times a day when nobody said it. The app already
   refused all but 3 of those 283; it now refuses those 3 as well, and still
-  answers 20 of the 21 times it was really said, against 21 before. That
-  household is all we have measured Hey Mycroft on so far.
+  answers 20 of the 21 times it was really said, against 21 before.
+- **Fewer missed "Okay Nabu" and "Hey Mycroft".** A satellite often hears
+  the wake word before it has been said to the end, and the app then
+  refused what it had been given. It now checks a refused Okay Nabu or Hey
+  Mycroft once more, 0.3 s later, and the satellite wakes if either check
+  accepts. The second opinion also overturns more of the refusals the first
+  check gets wrong when the wake word is said from across a room, and is
+  stricter with an Okay Nabu the first check accepted (refused above 1.6,
+  or above 1.3 when a near miss fits). Of 426 recordings people sent us of
+  an Okay Nabu that was really said, 354 are accepted instead of 320; of
+  355 that were not Okay Nabu, 24, as before. Of 1,200 recorded Hey Mycroft
+  said close by, 94.5% are accepted where 0.4.0 accepted 90.9%, and of
+  1,200 said across a room, 45.8% for 38.2%. In the household above, 33 of
+  its 36 recordings of a real Hey Mycroft are accepted, 24 in 0.4.0, and
+  still none of the false wakes: it answers 21 of the 22 times Hey Mycroft
+  was really said there. Hey Jarvis is checked as before.
+- That second check takes time, and Home Assistant waits 2 s for the app.
+  On a Home Assistant Green a refusal now takes 1.1 s, and 1.4 s at most,
+  where it took 0.6 s; a wake word accepted at once is as fast as it was
+  (0.8 s), and one the second check brings back takes 1.0 s. The app leaves
+  the second check out when the first took more than 0.8 s, which is one
+  refusal in five on a Green, and when another satellite that heard the
+  same wake word is waiting for its own verdict. Homes where several
+  satellites hear each wake word therefore get less of it: 334 of the 426
+  Okay Nabu recordings per satellite, not 354.
+- **Sensitivity from your tags** counts fewer recordings for Okay Nabu and
+  Hey Mycroft. A wake word accepted at the first check, which a stricter
+  sensitivity would have refused there, is left out: the second check was
+  never made, so nothing says what it would have found. That was 58 of
+  1,390 recordings replayed at every sensitivity; for the rest it agreed
+  with all 4,112 replays. A refusal recorded by an older version is left
+  out for the same reason.
 - **Each wake word** on the **Settings** page: pick one to give it a
   **sensitivity of its own** (the others keep the app's), with the one its
   tagged recordings suggest, and to edit its **confusables**: take out a
