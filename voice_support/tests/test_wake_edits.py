@@ -581,3 +581,177 @@ async def test_the_page_is_told_the_wake_words_and_can_edit_them(tmp_path):
 
             reset = await ask("6", "wake_words/reset", wake_word="okay_nabu")
             assert reset["result"]["edits"] == {"okay_nabu": {}}
+
+
+# -- Prepared profiles use the same editor as built-in wake words -------------
+
+
+@pytest.fixture
+def prepared(config_path, tmp_path):
+    import hashlib
+
+    from voice.kaldi import build_signature
+    from voice.kaldi.train import CTM_TAGS, GRAPH_TAGS, graph_dir_for
+    from voice.prepared_catalog import _read_bundle
+
+    root = tmp_path.resolve()
+    key = "okay_now_v1"
+    bundle = root / key
+    bundle.mkdir()
+    recipe = bundle / "wake.yaml"
+    recipe.write_text(
+        config_path.read_text().split("wake_words:")[0]
+        + """
+wake_words:
+  okay_now_v1:
+    model: m
+    names: [okay now]
+    phrases: [okay now]
+    confusables: [okay nabby]
+"""
+    )
+    graph = graph_dir_for(bundle / "graphs", "m", key)
+    signature = build_signature(load_config(recipe).wake_words[key])
+    for tag in GRAPH_TAGS:
+        directory = graph / f"graph_{tag}"
+        directory.mkdir(parents=True)
+        (directory / "HCLG.fst").write_bytes(b"graph")
+        if tag in CTM_TAGS:
+            (directory / "words.txt").write_bytes(b"words")
+            phones = graph / "data" / f"lang_{tag}" / "phones"
+            phones.mkdir(parents=True)
+            (phones / "word_boundary.int").write_bytes(b"boundary")
+    (graph / "manifest.json").write_text(json.dumps({"signature": signature}))
+    files = {
+        str(p.relative_to(bundle)): {
+            "size": p.stat().st_size,
+            "sha256": hashlib.sha256(p.read_bytes()).hexdigest(),
+        }
+        for p in bundle.rglob("*")
+        if p.is_file()
+    }
+
+    def read(digest=None):
+        record = json.dumps({"version": 1, "id": key, "files": files}).encode()
+        (bundle / "bundle.json").write_bytes(record)
+        return _read_bundle(
+            root, key, digest or hashlib.sha256(record).hexdigest(), load_config(config_path)
+        )
+
+    return read, bundle, files
+
+
+def test_prepared_inventory(prepared):
+    read, bundle, files = prepared
+    assert read().wake.id == "okay_now_v1"
+    with pytest.raises(ValueError, match="digest"):
+        read("0" * 64)
+    name = next(path for path in files if path.endswith("HCLG.fst"))
+    (bundle / name).write_bytes(b"damaged")
+    with pytest.raises(ValueError, match="verification"):
+        read()
+    del files[name]
+    with pytest.raises(ValueError, match="Missing graph file"):
+        read()
+
+
+async def test_prepared_editor(config_path, prepared, monkeypatch, tmp_path):
+    from voice import wake_kaldi
+    from voice.wake_editor import WakeEditor
+
+    read, _, _ = prepared
+    profile = read()
+    key = profile.wake.id
+    paths = {}
+    fail = False
+
+    async def train(wake, model, root, tools):
+        return root / wake.id
+
+    async def decoders(config, graphs, tools):
+        paths.update(graphs)
+        return {k: object() for k in graphs if not (fail and k == key)}, [], []
+
+    monkeypatch.setattr(wake_kaldi, "train_wake_word", train)
+
+    def start():
+        verifier = wake_kaldi.KaldiVerifier(config_path, edits_dir=tmp_path / "edits")
+        verifier._models = {"m": object()}
+        verifier._tools = SimpleNamespace(can_build_graphs=lambda: True)
+        verifier._decodes = {"okay_nabu": object()}
+        monkeypatch.setattr(verifier, "_decoders", decoders)
+        return verifier, WakeEditor(verifier)
+
+    verifier, editor = start()
+    fail = True
+    with pytest.raises(ValueError, match="decoder"):
+        await verifier.add_prepared(profile)
+    assert key not in verifier.base_config.wake_words
+    fail = False
+    await verifier.add_prepared(profile)
+    assert verifier.knows("okay now")
+    assert paths[key] == profile.graph_dir
+    with pytest.raises(ValueError, match="overlaps"):
+        await verifier.add_prepared(profile)
+    await editor.set(key, {"confusables": {"added": ["okay okay"]}})
+    assert paths[key] != profile.graph_dir
+    fail = True
+    with pytest.raises(RuntimeError, match="decoder"):
+        await editor.set("okay_nabu", {"confusables": {"removed": ["okay now"]}})
+    assert verifier.knows("okay now") and "okay_nabu" not in verifier.edits
+    fail = False
+    await editor.set("okay_nabu", {"confusables": {"removed": ["okay now"]}})
+    assert verifier.knows("okay now")
+    verifier, editor = start()
+    await verifier.add_prepared(read())
+    assert "okay okay" in [c.text for c in verifier.config.wake_words[key].confusables]
+    await editor.reset(key)
+    assert paths[key] == profile.graph_dir
+    assert {w["id"] for w in editor.state()["wake_words"] if w["edited"]} == {"okay_nabu"}
+
+
+async def test_catalog_retries_on_reload_and_reports_only_ready_profiles(
+    prepared, tmp_path, monkeypatch
+):
+    import asyncio
+    import hashlib
+
+    from voice.prepared_catalog import PreparedCatalog
+
+    read, bundle, _ = prepared
+    profile = read()
+    key = profile.wake.id
+    digest = hashlib.sha256((bundle / "bundle.json").read_bytes()).hexdigest()
+    active = tmp_path / "active.json"
+    active.write_text(json.dumps({"invalid-id": "bad", key: digest}))
+    loop = asyncio.get_running_loop()
+    signals = {}
+    monkeypatch.setattr(loop, "add_signal_handler", signals.__setitem__)
+    monkeypatch.setattr(loop, "remove_signal_handler", signals.pop)
+    started = asyncio.Event()
+    ready = asyncio.Event()
+    attempts = []
+
+    async def activate(candidate):
+        attempts.append(candidate.wake.id)
+        started.set()
+        if len(attempts) == 1:
+            raise RuntimeError("decoder failed")
+        await ready.wait()
+
+    verifier = SimpleNamespace(base_config=load_config(bundle / "wake.yaml"), add_prepared=activate)
+    catalog = PreparedCatalog(verifier, tmp_path)
+    try:
+        await asyncio.wait_for(started.wait(), 5)
+        assert catalog.loaded_digests() == {}
+        started.clear()
+        next(iter(signals.values()))()
+        await asyncio.wait_for(started.wait(), 5)
+        assert catalog.loaded_digests() == {}
+        ready.set()
+    finally:
+        ready.set()
+        await catalog.stop()
+    assert attempts == [key, key]
+    assert catalog.loaded_digests() == {key: digest}
+    assert not signals

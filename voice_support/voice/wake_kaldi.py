@@ -72,6 +72,7 @@ from .kaldi import (
     prepare_model,
     train_wake_word,
 )
+from .prepared_catalog import PreparedProfile
 from .protocol import (
     SAMPLE_CHANNELS,
     SAMPLE_RATE,
@@ -183,6 +184,7 @@ class KaldiVerifier(Verifier):
         """Wake words whose edit is being built."""
         self._edit_listeners: list[Callable[[], None]] = []
         self._decodes: dict[str, KaldiDecode] = {}
+        self._prepared: dict[str, PreparedProfile] = {}
         self._pools: list[ResidentDecoder] = []
         self._shared: list[SharedDecoder] = []
         self._decoding: set[asyncio.Task[VerifyResult]] = set()
@@ -242,6 +244,8 @@ class KaldiVerifier(Verifier):
         assert self._tools is not None
         model = self._models[wake_word.model]
         if not self._edited(wake_word):
+            if profile := self._prepared.get(wake_word.id):
+                return profile.graph_dir
             return await train_wake_word(wake_word, model, self.config.train_dir, self._tools)
         assert self.edits_dir is not None
         root = self.edits_dir / wake_edits.TRAIN_FOLDER / build_signature(wake_word)[:16]
@@ -315,8 +319,69 @@ class KaldiVerifier(Verifier):
             decodes[wake_id] = KaldiDecode(
                 wake_word, model, graph_dir, tools, pool, config.decoder
             )
+            if pool is None:
+                # Finding the executables does not establish that they can
+                # decode these graphs. A normal rejection on silence is fine.
+                probe = await self._run_decoder(decodes[wake_id], bytes(ms_to_bytes(1000)))
+                if probe.error is not None:
+                    del decodes[wake_id]
+                    _LOGGER.warning("Kaldi subprocess decoder unavailable for %s", wake_id)
+                    continue
             _LOGGER.debug("Ready to verify %s", wake_id)
         return decodes, pools, shared_pools
+
+    async def add_prepared(self, profile: PreparedProfile) -> None:
+        """Publish a profile to the editor and verifier together, after startup."""
+        async with self._editing:
+            assert self._tools is not None
+            base = profile.wake
+            wake_id = base.id
+            if wake_id in self.config.wake_words or any(
+                self.config.resolve(name) for name in (*base.names, base.phrase_text)
+            ):
+                raise ValueError("Prepared wake word overlaps an existing ID or alias")
+            errors: dict[str, str] = {}
+            wake = await asyncio.to_thread(profile.edited, kaldi_edits(self.edits), errors)
+            graph_dir = profile.graph_dir
+            if build_signature(wake) != build_signature(base):
+                try:
+                    graph_dir = await self._train(wake)
+                except Exception as err:
+                    # As at startup, keep the original available if a saved edit fails.
+                    errors[wake_id] = f"Its graphs could not be built: {err}"
+                    wake = base
+            candidate = replace(self.config, wake_words={wake_id: wake})
+            decodes, pools, shared = await self._decoders(
+                candidate, {wake_id: graph_dir}, self._tools
+            )
+            if wake_id not in decodes:
+                await _stop_all(pools, shared)
+                raise ValueError(f"Could not start a prepared decoder for {wake_id}")
+
+            self._prepared[wake_id] = profile
+            self._pools.extend(pools)
+            self._shared.extend(shared)
+            self._decodes.update(decodes)
+            self.edit_errors.update(errors)
+            if self.config is self.base_config and wake is not base:
+                self.config = replace(
+                    self.config,
+                    wake_words=dict(self.config.wake_words),
+                    by_name=dict(self.config.by_name),
+                )
+            _add_wake_word(self.base_config, base)
+            if self.config is not self.base_config:
+                _add_wake_word(self.config, wake)
+            self._edits_changed()
+
+    def _config_with_edits(
+        self, edits: dict[str, WakeEdit], errors: dict[str, str]
+    ) -> ServiceConfig:
+        changes = kaldi_edits(edits)
+        config = load_config(self.config_path, changes, errors)
+        for profile in self._prepared.values():
+            _add_wake_word(config, profile.edited(changes, errors))
+        return config
 
     async def stop(self) -> None:
         pools, self._pools = self._pools, []
@@ -379,7 +444,7 @@ class KaldiVerifier(Verifier):
                 edits[wake_id] = edit
             errors: dict[str, str] = {}
             config = await asyncio.to_thread(
-                load_config, self.config_path, kaldi_edits(edits), errors
+                self._config_with_edits, edits, errors
             )
             if wake_id in errors:
                 raise ConfigError(errors[wake_id])
@@ -410,9 +475,10 @@ class KaldiVerifier(Verifier):
                 for other_id, wake_word in config.wake_words.items():
                     graph_dirs[other_id] = await self._train(wake_word)
                 decodes, pools, shared = await self._decoders(config, graph_dirs, self._tools)
-                if wake_id not in decodes:
+                missing = (self._decodes.keys() | {wake_id}) - decodes.keys()
+                if missing:
                     await _stop_all(pools, shared)
-                    raise RuntimeError(f"no decoder could be started for {wake_id}")
+                    raise RuntimeError(f"no decoder could be started for {sorted(missing)}")
                 try:
                     await asyncio.to_thread(
                         wake_edits.write, self.edits_dir / wake_edits.FILE, edits
@@ -743,6 +809,9 @@ class KaldiVerifier(Verifier):
         return result
 
     async def _decode_window(self, wake_id: str, window: bytes) -> VerifyResult:
+        return await self._run_decoder(self._decodes[wake_id], window)
+
+    async def _run_decoder(self, decoder: KaldiDecode, window: bytes) -> VerifyResult:
         # The decoder reads a WAV file, not a buffer.
         with tempfile.NamedTemporaryFile(suffix=".wav") as temp:
             with wave.open(temp.name, "wb") as wav_file:
@@ -750,7 +819,7 @@ class KaldiVerifier(Verifier):
                 wav_file.setsampwidth(SAMPLE_WIDTH)
                 wav_file.setframerate(SAMPLE_RATE)
                 wav_file.writeframes(window)
-            return await self._decodes[wake_id].verify(Path(temp.name))
+            return await decoder.verify(Path(temp.name))
 
     def _background(self, coro) -> asyncio.Task:
         """``coro`` as a task the verifier keeps hold of, so that one it
@@ -836,6 +905,11 @@ class KaldiVerifier(Verifier):
             else None,
             detail=detail,
         )
+
+
+def _add_wake_word(config: ServiceConfig, wake: WakeWordConfig) -> None:
+    config.wake_words[wake.id] = wake
+    config.by_name.update(dict.fromkeys(wake.names, wake))
 
 
 def _use_wake_word(config: ServiceConfig, wake_word: WakeWordConfig) -> None:
