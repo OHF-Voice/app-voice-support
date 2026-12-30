@@ -44,6 +44,10 @@ jobs:
       contents: read
       id-token: write
       packages: write
-    uses: home-assistant/workflows/.github/workflows/app-deploy.yaml@3a578de48c7fd11f6a366bcb9fe8b52d7de3930d
+    uses: home-assistant/workflows/.github/workflows/app-deploy.yaml@f8d490cb29e4cd0baa2f7fde1f9d0c59774cc0db # v0.2.0
     with:
-      notify: false
+      repository_owner: home-assistant
+      repository: apps
+      repository_edge: "apps-dev"
+    secrets:
+      DISPATCH_TOKEN: ${{ secrets.DISPATCH_TOKEN }}
